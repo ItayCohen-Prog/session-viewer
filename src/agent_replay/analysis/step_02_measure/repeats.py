@@ -58,7 +58,8 @@ _TRANSIENT = re.compile(
     r"rate.limit|timed out|timeout|connection (?:reset|refused)|service unavailable|\b50[234]\b", re.I
 )
 _CAPPED = re.compile(r"\n… \[\d+ more characters\]$")
-_SHELL_CHANGE = re.compile(r"[;&<>\x60\n]|\$\(")
+_SHELL_CHANGE = re.compile(r"[<>\x60]|\$\(|(?<!&)&(?!&)")
+_SHELL_SEQUENCE = re.compile(r"[;|&\n]|^(?:timeout|watch|command)\s")
 _READ_WRITE_FLAGS = re.compile(
     r"(?:^|\s)(?:-exec(?:dir)?|-delete|-ok(?:dir)?|-fls|-fprint(?:f|0)?|"
     r"--(?:output|ext-diff|textconv|pre|pre-glob))(?=$|[=\s])"
@@ -129,22 +130,24 @@ class CallMode:
 def _mode(tool: str, args: str) -> CallMode:
     command = _command(tool, args).strip()
     pure = not _SHELL_CHANGE.search(command)
-    pipeline = "|" in command
-    # For read pipelines check every program, not just the first one.
-    parts = simple_commands(command) if pure and pipeline else [command]
-    read = (
+    # For a compound command check every program, including known wrapper commands' targets.
+    parts = simple_commands(command) if pure and _SHELL_SEQUENCE.search(command) else [command]
+    readers = [
+        bool((_READ.search(part) or _PRINT_LINES.search(part)) and not _READ_WRITE_FLAGS.search(part))
+        for part in parts
+    ]
+    waits = [bool(_WAIT.search(part)) for part in parts]
+    read = pure and bool(readers) and all(readers)
+    shell_poll = (
         pure
-        and bool(parts)
-        and all(
-            (_READ.search(part) or _PRINT_LINES.search(part)) and not _READ_WRITE_FLAGS.search(part)
-            for part in parts
-        )
+        and any(waits)
+        and all(is_read or is_wait for is_read, is_wait in zip(readers, waits, strict=True))
     )
     polls = _POLL_TOOL.search(tool)
     if polls and polls.group(0).strip("_.:").lower() == "write_stdin":
         # Sending input can run a command or change state in an interactive session.
         polls = re.search(r'"chars":\s*""', args)
-    poll = (pure and not pipeline and bool(_WAIT.search(command))) or bool(polls)
+    poll = shell_poll or bool(polls)
     test = not read and bool(_TEST_CALL.search(command))
     return CallMode(read, poll, test)
 

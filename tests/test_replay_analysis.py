@@ -137,7 +137,9 @@ def test_missing_measurement_blocks_analyst_and_findings(tmp_path, monkeypatch):
     ("command", "pending", "success"),
     [
         ("gh pr checks 2", "[exit 8] build pending", "passed"),
+        ("sleep 1; gh pr checks 2", "[exit 8] build pending", "passed"),
         ("systemctl is-active web", "[exit 3] activating", "active"),
+        ("timeout 15 systemctl is-active web", "[exit 3] activating", "active"),
     ],
 )
 def test_pending_status_exit_is_benign(tmp_path, command, pending, success):
