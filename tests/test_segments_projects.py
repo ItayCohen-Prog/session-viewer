@@ -1,7 +1,7 @@
 import os
 
-from session_viewer.projects import HOME, project_group
-from session_viewer.segmenter import session_units, short_label
+from agent_replay.sessions.projects import HOME, project_group
+from agent_replay.sessions.segmenter import session_units, short_label
 
 
 def _row(seq, kind, text, final=0, direction=None, author=None):
@@ -44,7 +44,7 @@ def test_project_grouping():
 
 
 def test_redaction_of_common_secret_shapes():
-    from session_viewer.labeler import redact
+    from agent_replay.sessions.labeler import redact
 
     assert "hunter2xyz" not in redact("my password is hunter2xyz ok")
     assert "sk-proj" not in redact("export OPENAI_API_KEY=sk-proj-abcdefghijklmnopqrstuv")
@@ -53,7 +53,7 @@ def test_redaction_of_common_secret_shapes():
 
 
 def test_more_token_shapes_are_redacted():
-    from session_viewer.labeler import redact
+    from agent_replay.sessions.labeler import redact
 
     out = redact("password=hunter2xyz api_key=glpat-abcdefghijklmnopqrstu AIzaSyA1234567890abcdefghijklmnopqrstu")
     assert "hunter2xyz" not in out and "glpat-" not in out and "AIza" not in out

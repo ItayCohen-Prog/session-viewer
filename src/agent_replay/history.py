@@ -8,8 +8,6 @@ from datetime import UTC, datetime
 from itertools import groupby
 from pathlib import Path
 
-from sklearn.feature_extraction.text import ENGLISH_STOP_WORDS
-
 from .fixes import Fix, status
 from .incidents import _WORD
 from .index import default_db_path
@@ -58,6 +56,8 @@ ALIKE = 0.25
 
 def _said(fix: dict) -> set[str]:
     """The words of a fix, without the part of the rule that it only copies."""
+    from sklearn.feature_extraction.text import ENGLISH_STOP_WORDS
+
     edit = fix["edits"][0]
     added = set(_WORD.findall(edit["new"].lower())) - set(_WORD.findall(edit["old"].lower()))
     prose = " ".join([fix["title"], fix["root_cause"], fix["expected"]]).lower()

@@ -9,12 +9,12 @@ from conftest import index_paths, write_jsonl
 from agent_replay.evals import extract_task
 from agent_replay.index import Index
 from agent_replay.mining import mine_index, mine_session
-from session_viewer.sources.codex import CodexSource
-from session_viewer.sources.grok_cli import GrokCliSource
-from session_viewer.sources.hermes import HermesSource
-from session_viewer.sources.opencode import OpenCodeSource
-from session_viewer.sources.t3 import T3Source
-from session_viewer.sources.vscode import VSCodeSource
+from agent_replay.sessions.sources.codex import CodexSource
+from agent_replay.sessions.sources.grok_cli import GrokCliSource
+from agent_replay.sessions.sources.hermes import HermesSource
+from agent_replay.sessions.sources.opencode import OpenCodeSource
+from agent_replay.sessions.sources.t3 import T3Source
+from agent_replay.sessions.sources.vscode import VSCodeSource
 
 
 def test_silent_nonzero_exits_survive_t3_import(env):
@@ -45,8 +45,8 @@ def test_silent_nonzero_exits_survive_t3_import(env):
 
 
 def test_error_flags_survive_parsers_even_with_empty_output(env):
-    from session_viewer.sources.cursor import CursorSource
-    from session_viewer.sources.gemini import GeminiSource
+    from agent_replay.sessions.sources.cursor import CursorSource
+    from agent_replay.sessions.sources.gemini import GeminiSource
 
     conn, archive, tmp = env
     paths = []
@@ -125,7 +125,7 @@ def test_error_flags_survive_parsers_even_with_empty_output(env):
 
 
 def test_cursor_error_markers_preserve_nonempty_result_diagnostics(env):
-    from session_viewer.sources.cursor import CursorSource
+    from agent_replay.sessions.sources.cursor import CursorSource
 
     conn, archive, tmp = env
     path = "cursor/sdk/fixture-diagnostics.jsonl"
@@ -175,7 +175,7 @@ def test_cursor_error_markers_preserve_nonempty_result_diagnostics(env):
 def test_exported_item_status_reaches_replay_without_a_nested_error(env):
     import sqlite3
 
-    from session_viewer.sources.cursor import CursorSource
+    from agent_replay.sessions.sources.cursor import CursorSource
 
     conn, archive, tmp = env
     paths = []
@@ -244,7 +244,7 @@ def test_exported_item_status_reaches_replay_without_a_nested_error(env):
 
 
 def test_gemini_notice_severity_is_not_inferred_from_its_title(env):
-    from session_viewer.sources.gemini import GeminiSource
+    from agent_replay.sessions.sources.gemini import GeminiSource
 
     conn, archive, tmp = env
     rel = "gemini/tmp/fixture/chats/session-test-00000002.json"
@@ -265,8 +265,8 @@ def test_gemini_notice_severity_is_not_inferred_from_its_title(env):
 def test_recovered_errors_keep_their_provider_or_tool_attribution(env):
     from test_parsers import SID, _claude_main
 
-    from session_viewer.sources.claude import ClaudeSource
-    from session_viewer.sources.gemini import GeminiSource
+    from agent_replay.sessions.sources.claude import ClaudeSource
+    from agent_replay.sessions.sources.gemini import GeminiSource
 
     conn, archive, tmp = env
     message = "Service unavailable"
@@ -371,7 +371,7 @@ def test_codex_failures_survive_structured_and_serialized_outputs(env):
 
 
 def test_cursor_sdk_expired_run_keeps_partial_text_without_completing_the_turn(env):
-    from session_viewer.sources.cursor import CursorSource
+    from agent_replay.sessions.sources.cursor import CursorSource
 
     conn, archive, tmp = env
     rel = "cursor/sdk/expired.jsonl"
@@ -403,7 +403,7 @@ def test_cursor_sdk_expired_run_keeps_partial_text_without_completing_the_turn(e
 def test_successful_claude_command_preserves_json_file_contents(env, status_fields):
     from test_parsers import SID, _claude_main
 
-    from session_viewer.sources.claude import ClaudeSource
+    from agent_replay.sessions.sources.claude import ClaudeSource
 
     conn, archive, tmp = env
     path = f"claude-code/projects/-home-x-proj/{SID}.jsonl"
@@ -503,7 +503,7 @@ def test_successful_t3_commands_keep_json_stdout_as_display_text(env, legacy):
 @pytest.mark.parametrize("serialized", [False, True])
 @pytest.mark.parametrize("shape", ["native", "text", "error", "stderr"])
 def test_multiline_diagnostics_survive_encoding_before_mining_and_masking(env, serialized, shape):
-    from session_viewer.sources.cursor import CursorSource, _compact_bubble
+    from agent_replay.sessions.sources.cursor import CursorSource, _compact_bubble
 
     conn, archive, tmp = env
     tid = "aaaa0000-0000-7000-8000-000000000009"
@@ -609,8 +609,8 @@ def test_multiline_diagnostics_survive_encoding_before_mining_and_masking(env, s
 def test_separate_error_stream_keeps_main_output_and_test_failure(env, serialized):
     from test_parsers import SID, _claude_main
 
-    from session_viewer.sources.claude import ClaudeSource
-    from session_viewer.sources.gemini import GeminiSource
+    from agent_replay.sessions.sources.claude import ClaudeSource
+    from agent_replay.sessions.sources.gemini import GeminiSource
 
     conn, archive, tmp = env
     paths = []
@@ -736,7 +736,7 @@ def test_t3_completed_wrapper_keeps_structured_failure_flags(env, kind):
 
 @pytest.mark.parametrize("echo", [True, False])
 def test_gemini_can_split_stdout_and_stderr_between_response_and_display(env, echo):
-    from session_viewer.sources.gemini import GeminiSource
+    from agent_replay.sessions.sources.gemini import GeminiSource
 
     conn, archive, tmp = env
     rel = "gemini/tmp/fixture/chats/session-test-00000011.json"
@@ -775,7 +775,7 @@ def test_gemini_can_split_stdout_and_stderr_between_response_and_display(env, ec
 def test_cursor_streamed_tool_updates_retain_diagnostics_from_earlier_events(env):
     import sqlite3
 
-    from session_viewer.sources.cursor import CursorSource, _compact_bubble
+    from agent_replay.sessions.sources.cursor import CursorSource, _compact_bubble
 
     conn, archive, tmp = env
     calls = [
@@ -832,7 +832,7 @@ def test_cursor_streamed_tool_updates_retain_diagnostics_from_earlier_events(env
 def test_cursor_sdk_terminal_error_takes_precedence_over_finished(env, prompt, code):
     import sqlite3
 
-    from session_viewer.sources.cursor import CursorSource
+    from agent_replay.sessions.sources.cursor import CursorSource
 
     conn, archive, tmp = env
     with closing(sqlite3.connect(":memory:")) as events:
@@ -873,8 +873,8 @@ def test_cursor_sdk_terminal_error_takes_precedence_over_finished(env, prompt, c
 def test_native_interruptions_end_an_unphased_progress_answer_across_collectors(env, recover):
     from test_parsers import SID, _claude_main
 
-    from session_viewer.sources.claude import ClaudeSource
-    from session_viewer.sources.cursor import CursorSource
+    from agent_replay.sessions.sources.claude import ClaudeSource
+    from agent_replay.sessions.sources.cursor import CursorSource
 
     conn, archive, tmp = env
     tid = "aaaa0000-0000-7000-8000-000000000026"
@@ -942,7 +942,7 @@ def test_native_interruptions_end_an_unphased_progress_answer_across_collectors(
 
 
 def test_gemini_success_text_and_file_displays_are_not_failures(env):
-    from session_viewer.sources.gemini import GeminiSource
+    from agent_replay.sessions.sources.gemini import GeminiSource
 
     conn, archive, tmp = env
     rel = "gemini/tmp/fixture/chats/session-test-00000009.json"

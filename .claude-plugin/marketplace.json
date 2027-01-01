@@ -1,6 +1,6 @@
 {
   "name": "session-viewer",
-  "description": "Local tools for archived coding sessions and agent evaluations.",
+  "description": "Agent Replay, formerly Session Viewer: local tools for archived coding sessions and agent evaluations.",
   "owner": { "name": "Itay Avraham Cohen" },
   "plugins": [
     {

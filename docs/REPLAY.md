@@ -1,8 +1,8 @@
 # Agent Replay field guide
 
-[Offline quick start](../README.md#try-it-without-an-archive-or-api-key) · [Plugin setup](../plugins/README.md) · [Design rationale](DECISIONS.md) · [HTTP API](API.md#agent-replay)
+[Offline quick start](../README.md#try-it-without-an-archive-or-api-key) · [Plugin setup](../plugins/README.md) · [Design rationale](DECISIONS.md) · [HTTP API](API.md#replay)
 
-Replay reads an existing Session Viewer index. Standalone tasks, scoring and run history also work on a machine with no archive, GPU or provider credentials. Use Linux, Python 3.13 or later and `uv sync --locked` from the checkout. Activate `.venv` or prefix the commands below with `uv run`. To update the local web UI from source, run `npm ci --prefix web && npm run build --prefix web` and restart the Session Viewer web process.
+Replay reads the index that `agent-replay collect` builds. Standalone tasks, scoring and run history also work on a machine with no archive, GPU or provider credentials. Use Linux, Python 3.13 or later and `uv sync --locked` from the checkout. Activate `.venv` or prefix the commands below with `uv run`. To update the local web UI from source, run `npm ci --prefix web && npm run build --prefix web` and restart the web server.
 
 ## 1. Find an incident
 
@@ -18,7 +18,7 @@ Set `PROJECT` to the exact indexed project. The CLI scans all visible sessions u
 
 **Upgrading an archive.** The next normal collection checks Cursor IDE and SDK exports once for missing tool diagnostics, even when the native database is unchanged. It appends updated bubbles and refreshes matching SDK calls in their original positions, retaining replaced SDK logs under `.versions/`. It cannot recover fields already absent from both the archive and the native store. Replay queries never trigger collection or migrate the index.
 
-T3 can deliver one run's results after a second request has started. Session Viewer groups messages by run and preserves item order within each run. Where a run ID is missing, it uses an unambiguous run interval or a matching prompt or response boundary. Check the transcript before extraction when timestamps or run metadata are incomplete. A provider error and a stopped run are separate observations. The report can include both for the same request.
+T3 can deliver one run's results after a second request has started. The importer groups messages by run and preserves item order within each run. Where a run ID is missing, it uses an unambiguous run interval or a matching prompt or response boundary. Check the transcript before extraction when timestamps or run metadata are incomplete. A provider error and a stopped run are separate observations. The report can include both for the same request.
 
 | Signal | What triggered it |
 | --- | --- |
@@ -105,7 +105,7 @@ agent-replay run examples/replay/tasks \
   --model local-code --allow-send --repeat 3
 ```
 
-This single-turn adapter targets an OpenAI-compatible chat completions API supporting JSON object responses. Supply a full URL. Only HTTPS and loopback HTTP are accepted. Set `AGENT_REPLAY_API_KEY` for a bearer token if required. Session Viewer's credentials are independent. Redirects and proxy environment variables are disabled. The host sends a format instruction, the reviewed prompt, model name and all starting files, including any proposed instructions, to the selected endpoint. Check provider data handling and fees before enabling this option. Each repeat and comparison variant issues a new request.
+This single-turn adapter targets an OpenAI-compatible chat completions API supporting JSON object responses. Supply a full URL. Only HTTPS and loopback HTTP are accepted. Set `AGENT_REPLAY_API_KEY` for a bearer token if required. The OpenAI key used for topic names is separate. Redirects and proxy environment variables are disabled. The host sends a format instruction, the reviewed prompt, model name and all starting files, including any proposed instructions, to the selected endpoint. Check provider data handling and fees before enabling this option. Each repeat and comparison variant issues a new request.
 
 Use `--rates INPUT OUTPUT` for estimated USD per million prompt and completion tokens. For example, `--rates 1 2` prices 12 input and four output tokens at $0.000020. These are illustrative rates. Special pricing, caching and provider discounts are outside the estimate. Unknown usage or missing rates yield unknown cost. Served model and counters come from response metadata when present. The model's generated text cannot supply a price.
 
@@ -121,7 +121,7 @@ What the agent can and cannot reach:
 
 - Your real home, settings, MCP servers, SSH agent and other processes are not visible.
 - It gets the current access token, which expires within hours, or the API key you set. The refresh token and other saved logins stay outside.
-- It can use the internet, because the client needs the model. It cannot reach services on this machine's loopback address, such as Session Viewer. Other devices on your network stay reachable.
+- It can use the internet, because the client needs the model. It cannot reach services on this machine's loopback address, such as Agent Replay's own web UI. Other devices on your network stay reachable.
 - It runs without permission prompts. Only run tasks you reviewed.
 
 Add `--keep-answers DIR` to save each trial's tool calls, final answer and changed files in an empty folder that only you can read. Use it when a score surprises you. In our own experiment it showed that a fake command, not the fix, was at fault. The run ledger itself never stores answers.
@@ -183,7 +183,7 @@ Success is passes divided by graded trials. Malformed solver output and invalid 
 
 ## Isolation and private data
 
-- CLI and MCP read `AGENT_REPLAY_DB`, then `SESSION_VIEWER_DATA_DIR/index.db`, then the configured Session Viewer index. HTTP uses the viewer's own configured index. Runs are saved to `agent-replay/runs.db` beside the index or `$AGENT_REPLAY_HOME/runs.db`. Set the same override in each process. Use `--no-save` for an ephemeral CLI run.
+- CLI and MCP read `AGENT_REPLAY_DB`, then `SESSION_VIEWER_DATA_DIR/index.db`, then the configured index. HTTP always uses the configured index. Runs are saved to `agent-replay/runs.db` beside the index or `$AGENT_REPLAY_HOME/runs.db`. Set the same override in each process. Use `--no-save` for an ephemeral CLI run.
 - The ledger stores structured metrics, labels, per-trial outcomes, task and adapter hashes, image identity, pricing, proposed fixes and analyst verdicts. It omits prompts, outputs, candidate files, provider error bodies and credentials. Solvers and checks receive files in sorted path order, matching the task fingerprint. Keep the exact tasks, agent code and image to reproduce a run. A provider alias or stochastic model can still change behavior.
 - Podman is preferred when present. Select `--engine docker` explicitly if needed. Images are resolved locally to immutable IDs before a run. No implicit pull or host execution fallback occurs. Each container runs non-root with no external networking, no host workspace mounts, a read-only root, temporary filesystems, no extra capabilities, one CPU, 256 MiB memory and 48 processes. Use a runtime with resource controls enabled. The default timeout is 30 seconds per container or provider operation, configurable from 1 to 600. Combined container output is limited to 2 MiB. Raw stdout and stderr are discarded after parsing.
 - Images and adapters are operator choices. Review tasks and code. Containers share a host kernel. For hostile code, use a separate disposable VM. The runner is for small regression fixtures, not faithful recreation of an entire interactive session.

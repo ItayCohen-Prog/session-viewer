@@ -1,6 +1,6 @@
 # Connect Agent Replay
 
-From the repository root, run `uv tool install .` and check that `agent-replay --help` works in the environment where your host runs. Use a checkout with `uv sync --locked` and put its `.venv/bin` on PATH if you prefer. Run Session Viewer first for archive queries. Run history works independently.
+From the repository root, run `uv tool install .` and check that `agent-replay --help` works in the environment where your host runs. Use a checkout with `uv sync --locked` and put its `.venv/bin` on PATH if you prefer. Run `agent-replay collect` first for archive queries. Run history works independently.
 
 ## Claude Code
 
@@ -19,7 +19,7 @@ codex plugin add agent-replay@session-viewer
 codex plugin list -m session-viewer
 ```
 
-Start a new session. Both hosts load the same [skill](agent-replay/skills/replay/SKILL.md) and [stdio server](agent-replay/.mcp.json). These are local marketplaces. No public listing is required.
+Start a new session. Both hosts load the same [skill](agent-replay/skills/replay/SKILL.md) and [stdio server](agent-replay/.mcp.json). These are local marketplaces. No public listing is required. Both are named `session-viewer`, the product's former name, because installed plugins are recorded as `agent-replay@session-viewer`. Renaming them would disconnect those installs.
 
 ## T3 Code
 

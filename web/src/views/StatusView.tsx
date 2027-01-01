@@ -18,7 +18,7 @@ export function StatusView() {
   if (!status)
     return (
       <div className="status-view">
-        <div className="list-empty">{online ? "Loading status…" : "The API is not reachable. Start it with `session-viewer serve`, then wait for the next check."}</div>
+        <div className="list-empty">{online ? "Loading status…" : "The API is not reachable. Start it with `agent-replay serve`, then wait for the next check."}</div>
       </div>
     );
   const t = status.totals;

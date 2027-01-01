@@ -2,6 +2,9 @@
 
 Configuration lives in ``~/.config/session-viewer/config.toml``. Every key is
 optional; the defaults below describe a working install.
+
+The directories and ``SESSION_VIEWER_*`` variables keep the product's former name, so an
+existing archive, index and configuration stay where they are.
 """
 
 from __future__ import annotations

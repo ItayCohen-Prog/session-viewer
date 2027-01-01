@@ -2,7 +2,8 @@
 
 Agent Replay went through many review rounds before it was merged. Each round used a new
 reviewer with no memory of earlier ones, the full brief and one instruction: try to break it.
-This page records what they found, what changed as a result, and the measured effect.
+This page records what they found, what changed as a result, and the measured effect. It was
+built as a feature of Session Viewer, which has since taken the name Agent Replay.
 
 All numbers are real. They come from one developer's archive of about 11,600 sessions. No
 session content appears here.

@@ -12,7 +12,11 @@ try {
   });
   const button = (name) => page.getByRole("button", { name });
   const link = (name) => page.getByRole("link", { name, exact: true });
-  await page.goto(process.argv[2] + "/#/replay");
+  await page.goto(process.argv[2]);
+  assert.equal(await page.title(), "Agent Replay");
+  await page.getByRole("heading", { name: "Replay", exact: true }).waitFor();
+  assert.equal(await link("Replay").getAttribute("aria-current"), "page");
+  assert.equal(await link("Agent Replay home").getAttribute("href"), "#/replay");
   await button(/Failed tests/).click();
   await page.getByText("Models counted").waitFor();
   await page.getByText("Apply the coupon floor").waitFor();

@@ -21,7 +21,7 @@ from .model import KIND_LABELS, KINDS, PROVIDER_LABELS
 from .projects import project_group
 from .titler import EFFECTIVE_TITLE, EFFECTIVE_TITLE_BARE
 
-WEB_DIST = Path(__file__).resolve().parents[2] / "web" / "dist"
+WEB_DIST = Path(__file__).resolve().parents[3] / "web" / "dist"
 SOURCE_LABELS = {
     "claude-code": "Claude Code", "codex": "Codex", "t3": "T3 Code", "cursor": "Cursor",
     "grok-bot": "Grok Bot", "aria": "Aria", "hermes": "Hermes Agent", "gemini": "Gemini CLI",
@@ -207,7 +207,7 @@ def _group_key(d: dict, by: str) -> tuple[str, str]:
 
 def create_app(cfg: Config) -> FastAPI:
     st = State(cfg)
-    app = FastAPI(title="Session Viewer", default_response_class=ORJSONResponse, docs_url="/api/docs",
+    app = FastAPI(title="Agent Replay", default_response_class=ORJSONResponse, docs_url="/api/docs",
                   openapi_url="/api/openapi.json")
     # Only answer requests addressed to this machine (blocks DNS-rebinding pages from reading
     # transcripts through the browser).
@@ -754,7 +754,7 @@ def create_app(cfg: Config) -> FastAPI:
         index = WEB_DIST / "index.html"
         if index.exists():
             return FileResponse(index, headers={"Cache-Control": "no-cache"})
-        return Response("<h1>Session Viewer</h1><p>UI not built yet (cd web && npm run build).</p>",
+        return Response("<h1>Agent Replay</h1><p>UI not built yet (cd web && npm run build).</p>",
                         media_type="text/html")
 
     return app

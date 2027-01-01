@@ -19,8 +19,8 @@ from agent_replay.incidents import (
 )
 from agent_replay.index import Index
 from agent_replay.models import Selection, select_models
-from session_viewer.sources.claude import ClaudeSource
-from session_viewer.sources.cursor import CursorSource
+from agent_replay.sessions.sources.claude import ClaudeSource
+from agent_replay.sessions.sources.cursor import CursorSource
 
 
 def run(path, **options):

@@ -1,10 +1,10 @@
 [Unit]
-Description=Session Viewer collector (archive, index, embed, map)
+Description=Agent Replay collector (archive, index, embed, map)
 
 # Started by session-viewer-collector.timer and stopped by session-viewer-collector-stop.timer.
 [Service]
 Type=exec
-ExecStart=@VENV@/bin/session-viewer run --window 03:00-06:00
+ExecStart=@VENV@/bin/agent-replay collect --window 03:00-06:00
 TimeoutStopSec=60
 # Use only CPU and disk time nothing else wants. GPU and memory are given back
 # when other programs need them (see pressure.py).

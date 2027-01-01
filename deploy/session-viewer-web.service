@@ -1,10 +1,10 @@
 [Unit]
-Description=Session Viewer web UI (http://127.0.0.1:8765)
+Description=Agent Replay web UI (http://127.0.0.1:8765)
 After=default.target
 
 [Service]
 Type=simple
-ExecStart=@VENV@/bin/session-viewer serve
+ExecStart=@VENV@/bin/agent-replay serve
 Restart=on-failure
 RestartSec=5
 Nice=5

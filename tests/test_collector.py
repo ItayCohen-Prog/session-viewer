@@ -1,10 +1,10 @@
 import threading
 import time
 
-from session_viewer import collector as collector_mod
-from session_viewer import mapper
-from session_viewer.config import Config
-from session_viewer.db import get_meta, set_meta
+from agent_replay.sessions import collector as collector_mod
+from agent_replay.sessions import mapper
+from agent_replay.sessions.config import Config
+from agent_replay.sessions.db import get_meta, set_meta
 
 
 def _collector(tmp_path, monkeypatch):
@@ -64,7 +64,7 @@ def test_failed_map_rebuild_waits_before_retrying(tmp_path, monkeypatch):
 
 
 def test_a_good_cycle_clears_the_last_error(tmp_path, monkeypatch):
-    from session_viewer.embedder import EmbeddingError
+    from agent_replay.sessions.embedder import EmbeddingError
 
     col = _collector(tmp_path, monkeypatch)
     monkeypatch.setattr(collector_mod, "MIN_SYNC_INTERVAL", 0)
@@ -96,7 +96,7 @@ def test_a_good_cycle_clears_the_last_error(tmp_path, monkeypatch):
 
 
 def test_embedding_pauses_for_other_programs_and_resumes(tmp_path, monkeypatch):
-    from session_viewer import embedder as embedder_mod
+    from agent_replay.sessions import embedder as embedder_mod
 
     col = _collector(tmp_path, monkeypatch)
     busy = ["other programs are using the GPU (90% busy)"]
@@ -125,8 +125,8 @@ def test_map_rebuild_waits_while_memory_is_short(tmp_path, monkeypatch):
 
 
 def test_foreground_embedding_survives_a_pause(tmp_path, monkeypatch):
-    """`session-viewer sync --embed` / `map` keep going when the GPU is busy."""
-    from session_viewer import embedder as embedder_mod
+    """`agent-replay sync --embed` and `map` keep going when the GPU is busy."""
+    from agent_replay.sessions import embedder as embedder_mod
 
     col = _collector(tmp_path, monkeypatch)
 
@@ -142,7 +142,7 @@ def test_foreground_embedding_survives_a_pause(tmp_path, monkeypatch):
 
 
 def test_a_failed_embedding_run_is_retried_next_cycle(tmp_path, monkeypatch):
-    from session_viewer import embedder as embedder_mod
+    from agent_replay.sessions import embedder as embedder_mod
 
     col = _collector(tmp_path, monkeypatch)
     calls = []

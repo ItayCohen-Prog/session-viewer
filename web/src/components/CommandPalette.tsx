@@ -15,10 +15,10 @@ interface Item {
 }
 
 const VIEWS: Item[] = [
+  { key: "v-replay", group: "Go to", title: "Replay", meta: "Failure signals, instruction fixes and eval runs", href: "#/replay" },
   { key: "v-map", group: "Go to", title: "Map", meta: "Semantic atlas of all sessions", href: "#/map" },
   { key: "v-browse", group: "Go to", title: "Browse", meta: "Sessions by project, source, model", href: "#/browse" },
   { key: "v-messages", group: "Go to", title: "Messages", meta: "Messages by model and provider", href: "#/messages" },
-  { key: "v-replay", group: "Go to", title: "Agent Replay", meta: "Failure signals and eval runs", href: "#/replay" },
   { key: "v-status", group: "Go to", title: "Status", meta: "Collector and index health", href: "#/status" },
 ];
 

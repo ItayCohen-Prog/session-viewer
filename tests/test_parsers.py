@@ -1,7 +1,7 @@
 from conftest import index_paths, write_jsonl
 
-from session_viewer.sources.claude import ClaudeSource
-from session_viewer.sources.codex import CodexSource
+from agent_replay.sessions.sources.claude import ClaudeSource
+from agent_replay.sessions.sources.codex import CodexSource
 
 SID = "11111111-2222-3333-4444-555555555555"
 
@@ -138,7 +138,7 @@ class _WholeFileSource:
         return rel.startswith("wf/")
 
     def parse(self, job):
-        from session_viewer.model import Msg
+        from agent_replay.sessions.model import Msg
 
         job.session("wf:1", "wf", title="whole file")
         for off, ln, d in job.json_lines():
@@ -172,7 +172,7 @@ def test_whole_file_reparse_keeps_ids_and_drops_removed(env):
 
 
 def test_whole_file_throttle_survives_run(env):
-    from session_viewer.indexer import Indexer
+    from agent_replay.sessions.indexer import Indexer
 
     conn, archive, tmp = env
     idx = Indexer(conn, archive, [])
@@ -225,8 +225,8 @@ def test_continued_session_keeps_its_own_history(env):
 
 def test_prompts_only_session_is_reconciled_by_content(env):
     """A recovered session hidden behind a transcript that lacks its prompts becomes visible."""
-    from session_viewer.indexer import Indexer
-    from session_viewer.sources.claude import hide_prompt_only_sessions
+    from agent_replay.sessions.indexer import Indexer
+    from agent_replay.sessions.sources.claude import hide_prompt_only_sessions
 
     conn, archive, tmp = env
     conn.execute("INSERT INTO sessions(id, source, n_messages, hidden) VALUES ('codex:x','codex',1,0)")
@@ -253,8 +253,8 @@ def test_t3_mirror_choice_follows_richness_both_ways(env):
     """A T3 stub hides behind a richer native copy, and the choice flips back cleanly."""
     import orjson
 
-    from session_viewer.indexer import Indexer
-    from session_viewer.sources.t3 import T3Source
+    from agent_replay.sessions.indexer import Indexer
+    from agent_replay.sessions.sources.t3 import T3Source
 
     conn, archive, tmp = env
 
@@ -281,8 +281,8 @@ def test_t3_mirror_choice_follows_richness_both_ways(env):
 def test_codex_agent_paths_resolve_to_sender_model(env):
     import orjson
 
-    from session_viewer.indexer import Indexer
-    from session_viewer.sources.codex import CodexSource
+    from agent_replay.sessions.indexer import Indexer
+    from agent_replay.sessions.sources.codex import CodexSource
 
     conn, archive, tmp = env
     for sid, parent, model, path in [("codex:root", None, "gpt-6.1-sol", None),
@@ -310,7 +310,7 @@ def test_codex_sender_uses_native_ancestry_after_t3_reparenting(env):
     resolve through Codex's own spawn links, and a wrong self-link is repaired."""
     import orjson
 
-    from session_viewer.sources.codex import CodexSource
+    from agent_replay.sessions.sources.codex import CodexSource
 
     conn, archive, tmp = env
     for sid, parent, model, path in [("codex:root", None, "gpt-6.1-sol", None),
@@ -365,8 +365,8 @@ def test_t3_threads_sharing_a_native_session_show_once(env):
     continued with prompts of its own stays visible."""
     import orjson
 
-    from session_viewer.indexer import Indexer
-    from session_viewer.sources.t3 import T3Source
+    from agent_replay.sessions.indexer import Indexer
+    from agent_replay.sessions.sources.t3 import T3Source
 
     conn, archive, tmp = env
     prompts = {"t3:a1": ["make a plan", "go on"], "t3:a2": ["make a plan", "go on"],
@@ -393,8 +393,8 @@ def test_t3_threads_sharing_a_native_session_show_once(env):
 def test_t3_never_links_to_a_provider_transcript_that_is_not_indexed(env):
     import orjson
 
-    from session_viewer.indexer import Indexer
-    from session_viewer.sources.t3 import T3Source
+    from agent_replay.sessions.indexer import Indexer
+    from agent_replay.sessions.sources.t3 import T3Source
 
     conn, archive, tmp = env
     conn.execute("INSERT INTO sessions(id, source, n_messages, counts, extra, hidden) VALUES "

@@ -16,8 +16,8 @@ from mcp.client.stdio import stdio_client
 from agent_replay.evals import extract_task
 from agent_replay.index import Index
 from agent_replay.mining import mine_index
-from session_viewer.sources.codex import CodexSource
-from session_viewer.sources.t3 import T3Source
+from agent_replay.sessions.sources.codex import CodexSource
+from agent_replay.sessions.sources.t3 import T3Source
 
 EXAMPLES = Path(__file__).resolve().parents[1] / "examples/replay"
 
@@ -386,7 +386,7 @@ print(json.dumps({"output":answer}))
 
 def test_prompt_only_imports_are_searchable_without_inventing_unanswered_turns(env):
     from agent_replay.mining import mine_session
-    from session_viewer.sources.claude import ClaudeSource
+    from agent_replay.sessions.sources.claude import ClaudeSource
 
     conn, archive, tmp = env
     codex = "codex/hosts/windows/history.jsonl"
@@ -433,7 +433,7 @@ def test_report_extracts_the_original_request_for_a_correction(tmp_path):
 
 
 def test_turn_provenance_does_not_follow_later_model_switches(env):
-    from session_viewer.sources.gemini import GeminiSource
+    from agent_replay.sessions.sources.gemini import GeminiSource
 
     conn, archive, tmp = env
     rel = "gemini/tmp/fixture/chats/session-test-00000001.json"

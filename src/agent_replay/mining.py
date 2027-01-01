@@ -6,10 +6,9 @@ import re
 from collections import Counter, OrderedDict
 from dataclasses import asdict, dataclass, field, replace
 
-from session_viewer.segmenter import is_prompt
-
 from .index import Index, diagnostic_text, excerpt, model_names
 from .models import Selection
+from .sessions.segmenter import is_prompt
 from .taxonomy import FailureCategory as Category
 
 _API = re.compile(

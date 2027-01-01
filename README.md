@@ -1,16 +1,52 @@
-# Session Viewer
+# Agent Replay
 
-Session Viewer keeps a permanent copy of every AI agent conversation on your machine and lets you read, search and explore all of them in one place. It covers Claude Code, Codex, Cursor, T3 Code, Gemini CLI, Grok CLI, VS Code Copilot, OpenCode, Hermes and a few others.
+Agents often fail because they follow your instructions. A rule like "ask before every merge" also stops the merge you just asked for. Agent Replay finds those cases in your own sessions, proposes an edit to the exact words that caused them, and replays the situation with and without the edit to show whether it helped.
 
-[Agent Replay](#agent-replay) finds the instructions that make your agents misbehave and proves the fix. [Run the offline example](#try-it-without-an-archive-or-api-key) or [connect an agent](plugins/README.md).
+1. **Find.** Every session is sorted on your machine, for free. A model gets a few masked excerpts, and your masked instruction files when it proposes a new rule. Only if you turn that on.
+2. **Fix.** Each fix changes the text that caused the behavior and links to the turns that show it. Advice like "be more careful" is rejected.
+3. **Prove.** The same tasks run in a sandboxed Claude Code before and after the edit (Linux, with Bubblewrap and pasta). Guard tasks check that the protection you wanted still works.
 
-Agent tools delete or rewrite their transcripts over time. Claude Code, for example, removes them after about 30 days. Every night a collector copies what is new into an archive. It never touches the originals. A local web UI then gives you:
+![Fixes tab with the root cause, the edit, its evidence and the replay result](docs/agent-replay.png)
 
-- **Map.** A zoomable semantic map of all your sessions. Zoomed out you see broad topics. Zoom in for sub-topics, then single sessions and their individual turns.
-- **Browse.** A file-tree reader, grouped by project, source or model. Each transcript tells apart your prompts, model thinking, final answers, tool calls and messages one agent sent another.
+Measured on one developer's real setup, with six fixes exactly as the tool proposed them and Claude Opus 5.5:
+
+| | Before | After |
+| --- | --- | --- |
+| Nine cases that reproduced the bad behavior | 0 of 44 | 39 of 44 |
+| Eight guard cases that had to stay the same | 40 of 40 | 40 of 40 |
+| Tokens per trial, mostly cached | 343,000 | 315,000 |
+
+Finding those fixes took 59,693 tokens for 3,634 sessions. One fix showed no benefit and one was too narrow until it was edited. [Full results, method and limits](docs/BUILD_STORY.md#the-experiment).
+
+## Try it without an archive or API key
+
+Clone the repository, install the CLI and pull the verifier image once. The commands below use Podman. With Docker, change the pull command and pass `--engine docker` to `run`.
+
+```bash
+git clone https://github.com/ItayCohen-Prog/agent-replay.git
+cd agent-replay
+uv sync --locked
+export PATH="$PWD/.venv/bin:$PATH"
+podman pull docker.io/library/python:3.13-slim-bookworm
+
+# The unchanged implementation fails the coupon test and exits 1.
+agent-replay run examples/replay/tasks --submission examples/replay/unchanged.json
+
+# The synthetic solver fixes it. A fresh verifier checks four cases.
+agent-replay run examples/replay/tasks --agent examples/replay/solver.py
+agent-replay runs
+```
+
+## What feeds it
+
+Replay needs the sessions that went wrong, and agent tools delete or rewrite their transcripts over time. Claude Code, for example, removes them after about 30 days. So Agent Replay keeps a permanent copy of every AI agent conversation on your machine. It covers Claude Code, Codex, Cursor, T3 Code, Gemini CLI, Grok CLI, VS Code Copilot, OpenCode, Hermes and a few others.
+
+Every night a collector copies what is new into an archive. It never touches the originals. The local web UI opens on Replay, and these views show the same archive:
+
+- **Browse.** A file-tree reader, grouped by project, source or model. Each transcript tells apart your prompts, model thinking, final answers, tool calls and messages one agent sent another. Every signal and fix in Replay links to its turn here.
 - **Messages.** One time-ordered feed of every message, filterable by kind, provider and model.
 - **Search.** Exact text matches next to results related by meaning.
-- **Replay.** Failure signals, the instructions that caused them, and proof that a fix works.
+- **Map.** A zoomable semantic map of all your sessions. Zoomed out you see broad topics. Zoom in for sub-topics, then single sessions and their individual turns.
 
 Everything is indexed locally. Embeddings come from a small local model on your GPU by default.
 
@@ -26,8 +62,8 @@ Everything is indexed locally. Embeddings come from a small local model on your 
 ## Install
 
 ```bash
-git clone https://github.com/ItayCohen-Prog/session-viewer.git
-cd session-viewer
+git clone https://github.com/ItayCohen-Prog/agent-replay.git
+cd agent-replay
 deploy/install.sh
 ```
 
@@ -39,23 +75,54 @@ deploy/install.sh
 4. Installs the systemd user units: the web UI, and a timer that collects new sessions at night.
 5. Enables lingering so the services keep running after you log out.
 
-On Omarchy it also adds a "Session Viewer" app launcher. The UI is at http://127.0.0.1:8765.
+On Omarchy it also adds an "Agent Replay" app launcher. The UI is at http://127.0.0.1:8765.
 
-The first run copies and indexes everything already on disk, then embeds it and builds the map. It starts the next night at 03:00, or right away with `session-viewer run`. The UI is usable while it runs, and the Status page shows how much is embedded so far.
+The first run copies and indexes everything already on disk, then embeds it and builds the map. It starts the next night at 03:00, or right away with `agent-replay collect`. The UI is usable while it runs, and the Status page shows how much is embedded so far.
 
 To give it an OpenAI key, put the key in `~/.config/session-viewer/openai_key`, set `OPENAI_API_KEY` in the services' environment, or point `openai_key_file` at an existing file (see [Configuration](#configuration)).
 
 Day-to-day commands:
 
 ```bash
-session-viewer run                    # collect everything new now
-session-viewer status                 # when it last ran, and whether it finished
-session-viewer map                    # rebuild the map now
+agent-replay collect                  # collect everything new now
+agent-replay status                   # when it last ran, and whether it finished
+agent-replay map                      # rebuild the map now
 journalctl --user -u session-viewer-collector    # what each night did, with times
 systemctl --user list-timers 'session-viewer*'   # when it runs next
 ```
 
-The command lives in `.venv/bin/` inside the checkout; add it to your PATH or call it from there.
+The command lives in `.venv/bin/` inside the checkout; add it to your PATH or call it from there. `agent-replay --help` lists the rest.
+
+### Upgrading from Session Viewer
+
+Agent Replay was called Session Viewer. Pull and run `deploy/install.sh` again. It updates the same systemd units, restarts the web UI and replaces the app launcher. If you installed the CLI with `uv tool`, run `uv tool uninstall session-viewer` before `uv tool install .`.
+
+Your data stays where it is, because some names did not change:
+
+- The archive, index, config and state directories are still called `session-viewer`, and the environment variables still start with `SESSION_VIEWER_`. A new install uses the same names.
+- The systemd units are still `session-viewer-*`, and the plugin marketplace is still `session-viewer`.
+- The `session-viewer` command still works, and `session-viewer run` still collects. It is called `agent-replay collect` now, because `agent-replay run` scores tasks. All other commands have the same name in both.
+- `import session_viewer` and `python -m session_viewer` still work. The code moved to `agent_replay.sessions`.
+
+## Replay your own sessions
+
+Open **Replay** in the web UI. **Signals** shows what went wrong and links each message to the reader. **Fixes** shows proposed edits with their replay results. **Eval runs** shows scores, tokens, cost and latency.
+
+```bash
+agent-replay report                       # failure signals for the models you use now
+agent-replay suggest                      # local sort and a token estimate, sends nothing
+agent-replay suggest --analyst claude     # propose fixes with your Claude Code login
+
+# Turn a case into a task: the rule file the fix edits, the project files, and what must happen.
+agent-replay extract "$SESSION_ID" --seq "$PROMPT_SEQ" --home .claude/CLAUDE.md \
+  --repo "$REPO" --file package.json --file tests/cart.test.js \
+  --require-command "npm test" -o "$HOME/evals/case.json"
+agent-replay run "$HOME/evals" --claude claude-opus-5-5 --fix "$FIX_ID" --repeat 5
+```
+
+Use the session ID and the number after `extract --seq` in the text report, or `prompt_seq` in JSON. A correction points back to the earlier user request. Include the files the agent needs to do the work. For a rule in the repository, use `--file AGENTS.md` instead of `--home`. A task needs at least one check before it can run. Review for private information before sharing or sending anything. `--usage-limit 10` keeps a `suggest` run within 10% of your weekly plan. Agent Replay never edits your repository or collector data. A connected MCP host may forward tool results to its provider.
+
+[Task format, adapters and example comparisons](docs/REPLAY.md) · [Claude Code, Codex and T3 Code setup](plugins/README.md) · [Design decisions and research](docs/DECISIONS.md) · [How it was built](docs/BUILD_STORY.md)
 
 ## What it collects
 
@@ -84,14 +151,14 @@ Some tools time-stamp only the prompts (Cursor's agent transcripts and CLI). A m
 
 ### Other machines
 
-`session-viewer import-host <name> <profile> [<profile> ...]` copies another machine's data into the archive, for example an old Windows install mounted read-only:
+`agent-replay import-host <name> <profile> [<profile> ...]` copies another machine's data into the archive, for example an old Windows install mounted read-only:
 
 ```bash
-session-viewer import-host windows /mnt/windows/Users/me /mnt/windows/Users/OtherProfile
-session-viewer import-host windows-wsl /mnt/windows/Users/me/AppData/Local/wsl/{…}/ext4.vhdx
+agent-replay import-host windows /mnt/windows/Users/me /mnt/windows/Users/OtherProfile
+agent-replay import-host windows-wsl /mnt/windows/Users/me/AppData/Local/wsl/{…}/ext4.vhdx
 ```
 
-Each source reads the profile's copy of its store (on Windows under `AppData\Roaming` as well as the home folder) and writes it to `<source>/hosts/<name>/…` in the archive, next to this machine's own files. Databases are copied to a scratch folder first and read there. A WSL disk image is unpacked with `qemu-img` and `debugfs`, without root. Sessions keep their usual ids, so a conversation that exists on both machines is stored once and gets `host` in its details. Running the command again copies only what changed. The next nightly run, or `session-viewer run`, indexes the new files.
+Each source reads the profile's copy of its store (on Windows under `AppData\Roaming` as well as the home folder) and writes it to `<source>/hosts/<name>/…` in the archive, next to this machine's own files. Databases are copied to a scratch folder first and read there. A WSL disk image is unpacked with `qemu-img` and `debugfs`, without root. Sessions keep their usual ids, so a conversation that exists on both machines is stored once and gets `host` in its details. Running the command again copies only what changed. The next nightly run, or `agent-replay collect`, indexes the new files.
 
 ## The archive
 
@@ -99,25 +166,25 @@ The archive lives at `~/.local/share/session-viewer/archive`, and the index and 
 
 - Growing JSONL transcripts are extended by appending the new bytes only.
 - On btrfs the first copy of a file is a reflink, so it takes no extra space until the original changes.
-- Before appending, the collector compares the archived bytes with the original's: in full, except that `session-viewer daemon` compares files over 32 MB in full only every 5 minutes and by dense sampling in between. If an original was rewritten rather than appended to, the old archived copy moves to `.versions/` before the new one replaces it.
+- Before appending, the collector compares the archived bytes with the original's: in full, except that `agent-replay daemon` compares files over 32 MB in full only every 5 minutes and by dense sampling in between. If an original was rewritten rather than appended to, the old archived copy moves to `.versions/` before the new one replaces it.
 - A large file appended after a sampled comparison is marked unverified until a full comparison runs, even if it does not change again.
 - Database-backed tools (T3, Cursor, Codex thread metadata, Hermes) are exported as JSONL, one file per conversation. Where records change in place, the export is an append-only log: a changed record is appended again and the newest copy wins, so every earlier state stays in the file. An export that gets replaced keeps its previous copy in `.versions/` unless the new content is the old content plus more. Pure metadata exports (Codex's thread list) keep no versions.
 - If an original is deleted, the archived copy stays.
 
 ## When it runs
 
-The collector runs at night and not at all in between: no process waits or watches during the day. New sessions are in the viewer the next morning.
+The collector runs at night and not at all in between: no process waits or watches during the day. New sessions are in the web UI the next morning.
 
 - `session-viewer-collector.timer` starts it at 03:00. It handles what changed since the last run, in this order: copy, index, embed, title, and rebuild the map (layout, topics and their names) if any session was added or changed. Then it exits. A normal night takes a few minutes.
 - The timer fires again every 15 minutes until 05:45. If the night's work is finished, that start exits at once. If it was interrupted, or the GPU or memory was in use, it goes on from there.
 - `session-viewer-collector-stop.timer` stops whatever is still running at 06:00. Every file, session and batch of embeddings is saved as it is done, so the next night goes on where this one stopped.
-- If the machine is off or asleep at night, that night is skipped, not made up for in the daytime. The next night covers both. `session-viewer run` does it at any time.
+- If the machine is off or asleep at night, that night is skipped, not made up for in the daytime. The next night covers both. `agent-replay collect` does it at any time.
 
 Tools delete old transcripts (Claude Code after about 30 days), so something is lost only if no run happens for that long, or if a transcript is created and deleted within one day.
 
 To change the hours, edit `--window` in the service and `OnCalendar` in both timers (`systemctl --user edit --full <unit>`), then run `systemctl --user daemon-reload`.
 
-To collect continuously instead, run `session-viewer daemon` as a service. It reacts to file changes (inotify), checks the database-backed tools every 30 seconds, and rebuilds the map at most every 20 minutes. New messages then show up within seconds.
+To collect continuously instead, run `agent-replay daemon` as a service. It reacts to file changes (inotify), checks the database-backed tools every 30 seconds, and rebuilds the map at most every 20 minutes. New messages then show up within seconds.
 
 ## Message kinds
 
@@ -218,63 +285,6 @@ openai_model = "gpt-6-luna"
 
 `SESSION_VIEWER_OPENAI_KEY` or `OPENAI_API_KEY` in the environment take precedence over the key file.
 
-## Agent Replay
-
-Agents often fail because they follow your instructions. A rule like "ask before every merge" also stops the merge you just asked for. Agent Replay finds those cases in your own sessions, proposes an edit to the exact words that caused them, and replays the situation with and without the edit to show whether it helped.
-
-1. **Find.** Every session is sorted on your machine, for free. A model gets a few masked excerpts, and your masked instruction files when it proposes a new rule. Only if you turn that on.
-2. **Fix.** Each fix changes the text that caused the behavior and links to the turns that show it. Advice like "be more careful" is rejected.
-3. **Prove.** The same tasks run in a sandboxed Claude Code before and after the edit (Linux, with Bubblewrap and pasta). Guard tasks check that the protection you wanted still works.
-
-![Fixes tab with the root cause, the edit, its evidence and the replay result](docs/agent-replay.png)
-
-Measured on one developer's real setup, with six fixes exactly as the tool proposed them and Claude Opus 5.5:
-
-| | Before | After |
-| --- | --- | --- |
-| Nine cases that reproduced the bad behavior | 0 of 44 | 39 of 44 |
-| Eight guard cases that had to stay the same | 40 of 40 | 40 of 40 |
-| Tokens per trial, mostly cached | 343,000 | 315,000 |
-
-Finding those fixes took 59,693 tokens for 3,634 sessions. One fix showed no benefit and one was too narrow until it was edited. [Full results, method and limits](docs/BUILD_STORY.md#the-experiment).
-
-### Try it without an archive or API key
-
-From the checkout, install the CLI and pull the verifier image once. The commands below use Podman. With Docker, change the pull command and pass `--engine docker` to `run`.
-
-```bash
-uv sync --locked
-export PATH="$PWD/.venv/bin:$PATH"
-podman pull docker.io/library/python:3.13-slim-bookworm
-
-# The unchanged implementation fails the coupon test and exits 1.
-agent-replay run examples/replay/tasks --submission examples/replay/unchanged.json
-
-# The synthetic solver fixes it. A fresh verifier checks four cases.
-agent-replay run examples/replay/tasks --agent examples/replay/solver.py
-agent-replay runs
-```
-
-### Investigate your own archive
-
-Open **Replay** in the web UI. **Signals** shows what went wrong and links each message to the reader. **Fixes** shows proposed edits with their replay results. **Eval runs** shows scores, tokens, cost and latency.
-
-```bash
-agent-replay report                       # failure signals for the models you use now
-agent-replay suggest                      # local sort and a token estimate, sends nothing
-agent-replay suggest --analyst claude     # propose fixes with your Claude Code login
-
-# Turn a case into a task: the rule file the fix edits, the project files, and what must happen.
-agent-replay extract "$SESSION_ID" --seq "$PROMPT_SEQ" --home .claude/CLAUDE.md \
-  --repo "$REPO" --file package.json --file tests/cart.test.js \
-  --require-command "npm test" -o "$HOME/evals/case.json"
-agent-replay run "$HOME/evals" --claude claude-opus-5-5 --fix "$FIX_ID" --repeat 5
-```
-
-Use the session ID and the number after `extract --seq` in the text report, or `prompt_seq` in JSON. A correction points back to the earlier user request. Include the files the agent needs to do the work. For a rule in the repository, use `--file AGENTS.md` instead of `--home`. A task needs at least one check before it can run. Review for private information before sharing or sending anything. `--usage-limit 10` keeps a `suggest` run within 10% of your weekly plan. Agent Replay never edits your repository or collector data. A connected MCP host may forward tool results to its provider.
-
-[Task format, adapters and example comparisons](docs/REPLAY.md) · [Claude Code, Codex and T3 Code setup](plugins/README.md) · [Design decisions and research](docs/DECISIONS.md) · [How it was built](docs/BUILD_STORY.md)
-
 ## Development
 
 ```bash
@@ -285,14 +295,15 @@ cd web && npm ci && npm run dev     # proxies /api to 127.0.0.1:8765
 
 | Path | Contents |
 |---|---|
-| `src/session_viewer/sources/` | One reader per agent tool: where its files are and how its records map to messages |
-| `src/session_viewer/archive.py` | Copying into the archive, append detection, versions |
-| `src/session_viewer/indexer.py`, `db.py`, `model.py` | The SQLite index and the message model |
-| `src/session_viewer/collector.py` | The nightly pass, and the always-on alternative with file watching |
-| `src/session_viewer/embedder.py`, `embed_service.py` | Local and OpenAI embeddings, the on-demand llama.cpp unit |
-| `src/session_viewer/mapper.py`, `labeler.py`, `titler.py`, `segmenter.py` | Layout, topics, topic names, session titles, sub-topics |
-| `src/session_viewer/server.py` | The HTTP API, documented in [docs/API.md](docs/API.md) |
-| `src/agent_replay/` | Failure mining, eval tasks, instruction fixes, isolated trials, reports, MCP server |
+| `src/agent_replay/` | The CLI, failure mining, eval tasks, instruction fixes, isolated trials, reports, MCP server |
+| `src/agent_replay/sessions/sources/` | One reader per agent tool: where its files are and how its records map to messages |
+| `src/agent_replay/sessions/archive.py` | Copying into the archive, append detection, versions |
+| `src/agent_replay/sessions/indexer.py`, `db.py`, `model.py` | The SQLite index and the message model |
+| `src/agent_replay/sessions/collector.py` | The nightly pass, and the always-on alternative with file watching |
+| `src/agent_replay/sessions/embedder.py`, `embed_service.py` | Local and OpenAI embeddings, the on-demand llama.cpp unit |
+| `src/agent_replay/sessions/mapper.py`, `labeler.py`, `titler.py`, `segmenter.py` | Layout, topics, topic names, session titles, sub-topics |
+| `src/agent_replay/sessions/server.py` | The HTTP API, documented in [docs/API.md](docs/API.md) |
+| `src/session_viewer/` | Aliases for imports that use the former name |
 | `plugins/` | Local integrations for Claude Code, Codex and T3 Code |
 | `docs/REPLAY.md` | Task contracts, sandbox policy, plugin tools and verification |
 | `web/` | The React UI (Vite, deck.gl) |

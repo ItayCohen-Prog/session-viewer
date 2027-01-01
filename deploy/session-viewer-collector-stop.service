@@ -1,5 +1,5 @@
 [Unit]
-Description=Stop the Session Viewer collector at the end of its hours
+Description=Stop the Agent Replay collector at the end of its hours
 
 [Service]
 Type=oneshot

@@ -1,4 +1,4 @@
-"""Read-only Replay views mounted under Session Viewer's existing host checks."""
+"""Read-only Replay views mounted under the web server's existing host checks."""
 
 from contextlib import closing
 from pathlib import Path
@@ -25,7 +25,7 @@ def replay_router(db_path: Path) -> APIRouter:
         try:
             return Index.open(db_path)
         except IndexMissing:
-            raise HTTPException(503, "Index not built yet. Run Session Viewer first.") from None
+            raise HTTPException(503, "Index not built yet. Run agent-replay collect first.") from None
 
     @router.get("/report")
     def report(

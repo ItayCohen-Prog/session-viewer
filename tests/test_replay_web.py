@@ -14,8 +14,8 @@ from agent_replay.evals import Submission, load_suite, load_task
 from agent_replay.fixes import Edit, Evidence, Fix
 from agent_replay.history import record, save_fixes
 from agent_replay.runner import run_suite
-from session_viewer.config import Config
-from session_viewer.server import create_app
+from agent_replay.sessions.config import Config
+from agent_replay.sessions.server import create_app
 
 RULES = {"shop/AGENTS.md": "- Ask before every test run.\n"}
 

@@ -12,11 +12,10 @@ from typing import Annotated, Literal
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
-from session_viewer.segmenter import is_prompt
-
 from .commands import simple_commands
 from .index import Index, mask
 from .mining import mine_session
+from .sessions.segmenter import is_prompt
 from .taxonomy import FailureCategory
 
 MAX_BYTES = 2 * 1024 * 1024

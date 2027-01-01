@@ -1,7 +1,7 @@
 import numpy as np
 
-from session_viewer.config import Config
-from session_viewer.embedder import Embedder, embed_pending, embedding_tag, load_vectors
+from agent_replay.sessions.config import Config
+from agent_replay.sessions.embedder import Embedder, embed_pending, embedding_tag, load_vectors
 
 
 class _Flaky(Embedder):
@@ -56,7 +56,7 @@ def test_tag_tracks_settings_that_change_vectors():
 
 
 def _local(tmp_path, monkeypatch, background):
-    from session_viewer import embedder as embedder_mod
+    from agent_replay.sessions import embedder as embedder_mod
 
     cfg = Config(data_dir=tmp_path, archive_dir=tmp_path / "archive", openai_key_file=None)
     emb = embedder_mod.LocalEmbedder(cfg)
@@ -71,7 +71,7 @@ def _local(tmp_path, monkeypatch, background):
 def test_background_embedding_waits_for_a_free_gpu(tmp_path, monkeypatch):
     import pytest
 
-    from session_viewer.embedder import EmbeddingPaused
+    from agent_replay.sessions.embedder import EmbeddingPaused
 
     emb, started = _local(tmp_path, monkeypatch, background=True)
     with pytest.raises(EmbeddingPaused, match="other programs"):
@@ -82,7 +82,7 @@ def test_background_embedding_waits_for_a_free_gpu(tmp_path, monkeypatch):
 def test_a_search_still_tries_to_start_the_server(tmp_path, monkeypatch):
     import pytest
 
-    from session_viewer.embedder import EmbeddingError, EmbeddingPaused
+    from agent_replay.sessions.embedder import EmbeddingError, EmbeddingPaused
 
     emb, started = _local(tmp_path, monkeypatch, background=False)
     with pytest.raises(EmbeddingError) as info:
@@ -93,7 +93,7 @@ def test_a_search_still_tries_to_start_the_server(tmp_path, monkeypatch):
 def test_a_pause_keeps_count_of_what_was_already_embedded(env):
     import pytest
 
-    from session_viewer.embedder import EmbeddingPaused
+    from agent_replay.sessions.embedder import EmbeddingPaused
 
     conn, archive, tmp = env
     conn.execute("INSERT INTO sessions(id, source, n_messages, updated_at) VALUES ('s1','t',1,0), ('s2','t',1,0)")

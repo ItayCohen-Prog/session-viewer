@@ -1,4 +1,4 @@
-"""Build a synthetic Session Viewer index for Agent Replay tests.
+"""Build a synthetic session index for Agent Replay tests.
 
 These rows are invented. They never copy a real transcript.
 """
@@ -8,7 +8,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from session_viewer.db import connect_writer
+from agent_replay.sessions.db import connect_writer
 
 
 def write_index(path: Path, sessions: list[dict]) -> Path:

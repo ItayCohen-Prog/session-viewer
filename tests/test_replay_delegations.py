@@ -9,7 +9,7 @@ from conftest import index_paths, write_jsonl
 from agent_replay.evals import extract_task
 from agent_replay.index import Index
 from agent_replay.mining import mine_index
-from session_viewer.sources.t3 import T3Source
+from agent_replay.sessions.sources.t3 import T3Source
 
 
 def test_incoming_delegation_starts_a_new_turn_but_reply_does_not(env):
@@ -47,7 +47,7 @@ def test_incoming_delegation_starts_a_new_turn_but_reply_does_not(env):
 
 
 def test_cursor_ide_export_preserves_tool_and_delegation_status(env):
-    from session_viewer.sources.cursor import CursorSource, _compact_bubble
+    from agent_replay.sessions.sources.cursor import CursorSource, _compact_bubble
 
     conn, archive, tmp = env
     paths = []
@@ -88,8 +88,8 @@ def test_cursor_ide_export_preserves_tool_and_delegation_status(env):
 def test_delegation_outcomes_reach_replay_without_mining_successful_replies(env, failed):
     from test_parsers import SID, _claude_main
 
-    from session_viewer.sources.claude import ClaudeSource
-    from session_viewer.sources.gemini import GeminiSource
+    from agent_replay.sessions.sources.claude import ClaudeSource
+    from agent_replay.sessions.sources.gemini import GeminiSource
 
     conn, archive, tmp = env
     # A successful agent can quote the same diagnostic in its report.
@@ -223,7 +223,7 @@ def test_legacy_t3_status_survives_a_successful_final_answer(env):
 
 @pytest.mark.parametrize("serialized", [True, False])
 def test_encoded_tool_failures_and_successful_delegations_have_the_same_outcomes(env, serialized):
-    from session_viewer.sources.cursor import CursorSource, _compact_bubble
+    from agent_replay.sessions.sources.cursor import CursorSource, _compact_bubble
 
     conn, archive, tmp = env
     path = "cursor/ide/encoded.jsonl"
@@ -298,7 +298,7 @@ def test_completed_t3_delegations_still_respect_the_child_exit(env, serialized):
 @pytest.mark.parametrize("tool", ["Read", "Task"])
 @pytest.mark.parametrize("status", ["completed", "failed"])
 def test_cursor_answer_in_same_bubble_as_tool_has_a_separate_identity(env, tool, status):
-    from session_viewer.sources.cursor import CursorSource, _compact_bubble
+    from agent_replay.sessions.sources.cursor import CursorSource, _compact_bubble
 
     conn, archive, tmp = env
     rel = "cursor/ide/combined.jsonl"
@@ -329,8 +329,8 @@ def test_cursor_answer_in_same_bubble_as_tool_has_a_separate_identity(env, tool,
 
 @pytest.mark.parametrize("prior", [True, False])
 def test_encrypted_codex_delegation_is_a_boundary_without_a_replayable_prompt(env, prior):
-    from session_viewer.segmenter import build_segments
-    from session_viewer.sources.codex import CodexSource
+    from agent_replay.sessions.segmenter import build_segments
+    from agent_replay.sessions.sources.codex import CodexSource
 
     conn, archive, tmp = env
     tid = "aaaa0000-0000-7000-8000-000000000014"

@@ -1,15 +1,30 @@
 # Agent Replay design decisions
 
+## Name the product after the replay
+
+This project started as Session Viewer, an archive with a reader, and Agent Replay was a
+feature inside it. Replay is now the reason to install it, and the archive, search and
+map feed it, so the product takes its name. One CLI, `agent-replay`, has every command.
+The code that collects and serves the archive is `agent_replay.sessions`.
+
+Names that other programs or stored data depend on did not change: the data, config and
+state directories, the `SESSION_VIEWER_*` variables, the systemd units and the plugin
+marketplace, all named `session-viewer`. Renaming them would mean moving an archive of
+many gigabytes, or leave an old timer running beside a new one. The `session-viewer`
+command and the `session_viewer` package remain as aliases. There `run` still collects,
+because installed units call it. In `agent-replay`, `run` already scored tasks, so the
+same work is called `collect`.
+
 ## Build on the archive
 
-[Cursor's scaffold](https://github.com/ItayCohen-Prog/session-viewer/tree/cursor/agent-replay-scaffold-1c33)
-already understands Session Viewer's normalized message kinds, inherited history
+[Cursor's scaffold](https://github.com/ItayCohen-Prog/agent-replay/tree/cursor/agent-replay-scaffold-1c33)
+already understands the archive's normalized message kinds, inherited history
 and hidden mirrors. We fast-forwarded to that scaffold. A second
 ingestion pipeline would have to keep up with every upstream parser. Use the
 query-only SQLite reader, never touch collector state, and keep replay results
 separate. Full-text search inherits the existing FTS exclusions. Treat excerpts,
 titles and project names as private even after best-effort masking. Never enable
-a provider based on Session Viewer's label settings.
+a provider based on the map's label settings.
 
 ## Count observations and evaluate outcomes separately
 
@@ -200,7 +215,7 @@ not mounted. The client receives the current access token without the refresh
 token, so a leak ends within hours and the copy cannot sign the user out. A trial
 does not start when that token is about to expire. A configured API key travels
 in the environment, which only the same user can read, and never in the process list. The client needs the internet
-but nothing on this machine, where Session Viewer serves the whole archive without
+but nothing on this machine, where the web server offers the whole archive without
 a login. Claude Code skips Codex's personal rules, Gemini's rules and an `AGENTS.md`
 beside a `CLAUDE.md`. We measured this with 17 file layouts. The runner imports such files when a task includes
 them. Otherwise a fix to them would change nothing and look useless. [pasta](https://passt.top/passt/about/), which rootless Podman already

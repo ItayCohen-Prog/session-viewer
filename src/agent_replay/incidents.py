@@ -16,14 +16,10 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from urllib.parse import parse_qs
 
-import numpy as np
-from sklearn.feature_extraction.text import ENGLISH_STOP_WORDS
-
-from session_viewer.segmenter import is_prompt
-
 from .index import Index, model_names
 from .mining import _API, _TEST, _TOOL, _TOOL_MARKERS, CLIENT_COMMAND
 from .models import DAY, Selection
+from .sessions.segmenter import is_prompt
 
 # A follow-up is evidence of a problem when it corrects, rejects, repeats or escalates.
 _PUSHBACK = re.compile(
@@ -463,6 +459,8 @@ def _instructions(index: Index, session_id: str, cache: dict) -> list[Rule]:
 
 def terms(text: str) -> Counter:
     """Count word stems for local matching."""
+    from sklearn.feature_extraction.text import ENGLISH_STOP_WORDS
+
     # A light suffix strip lets "requires approval" meet "approve before" without a language model.
     return Counter(
         re.sub(r"(?:ing|ed|es|s|al|e)$", "", w)[:12]
@@ -527,6 +525,7 @@ class Cluster:
 
 def cluster(incidents: list[Incident], distance: float = 0.72) -> list[Cluster]:
     """Group incidents that share a governing rule or describe the same problem."""
+    import numpy as np
     from scipy.cluster.hierarchy import fcluster, linkage
     from scipy.spatial.distance import squareform
     from sklearn.feature_extraction.text import TfidfVectorizer

@@ -1,8 +1,8 @@
 # Agent Replay
 
-Search your local Session Viewer index, inspect recurring failure signals, find the instructions that cause them and review graded trials from a coding session. The plugin launches `agent-replay mcp` on your PATH. Install the CLI first with `uv tool install .` from the repository root.
+Search the local index of your agent sessions, inspect recurring failure signals, find the instructions that cause them and review graded trials from a coding session. The plugin launches `agent-replay mcp` on your PATH. Install the CLI first with `uv tool install .` from the repository root.
 
-After adding the local marketplace, install with either command.
+After adding the local marketplace, install with either command. The marketplace keeps the product's former name, `session-viewer`, so existing installs keep updating.
 
 ```sh
 claude plugin install agent-replay@session-viewer

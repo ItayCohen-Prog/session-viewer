@@ -8,7 +8,7 @@ from conftest import index_paths, write_jsonl
 from agent_replay.evals import extract_task
 from agent_replay.index import Index
 from agent_replay.mining import mine_index
-from session_viewer.sources.t3 import T3Source
+from agent_replay.sessions.sources.t3 import T3Source
 
 
 @pytest.mark.parametrize("clock", ["normal", "tie", "missing", "unlinked", "both"])
@@ -692,8 +692,8 @@ def test_resumed_v1_history_keeps_unlinked_new_turns_without_repeating_imports(e
 @pytest.mark.parametrize("source", ["cursor", "t3"])
 @pytest.mark.parametrize("completion", ["failed", "completed"])
 def test_promptless_runs_do_not_inherit_a_request_or_override_the_prior_model(env, source, completion):
-    from session_viewer.segmenter import build_segments
-    from session_viewer.sources.cursor import CursorSource
+    from agent_replay.sessions.segmenter import build_segments
+    from agent_replay.sessions.sources.cursor import CursorSource
 
     conn, archive, tmp = env
     if source == "cursor":
@@ -891,7 +891,7 @@ def test_t3_stop_without_terminal_run_status_retracts_only_this_turns_progress(e
 
 @pytest.mark.parametrize("source", ["t3", "legacy", "cursor"])
 def test_changing_thread_defaults_cannot_relabel_an_existing_task(env, source):
-    from session_viewer.sources.cursor import CursorSource
+    from agent_replay.sessions.sources.cursor import CursorSource
 
     conn, archive, tmp = env
     path = "cursor/ide/selection.jsonl" if source == "cursor" else "t3/threads/selection.jsonl"
@@ -989,7 +989,7 @@ def test_changing_thread_defaults_cannot_relabel_an_existing_task(env, source):
 
 @pytest.mark.parametrize("path", ["cursor/ide/unlabelled.jsonl", "t3/threads/unlabelled.jsonl"])
 def test_unlabelled_sessions_keep_their_default_as_metadata_only(env, path):
-    from session_viewer.sources.cursor import CursorSource
+    from agent_replay.sessions.sources.cursor import CursorSource
 
     conn, archive, tmp = env
     if path.startswith("cursor"):

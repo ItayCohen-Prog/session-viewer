@@ -8,19 +8,19 @@ from pathlib import Path
 import orjson
 from conftest import index_paths, write_jsonl
 
-from session_viewer.config import Config
-from session_viewer.db import connect_writer
-from session_viewer.importer import import_host
-from session_viewer.indexer import Indexer
-from session_viewer.archive import Archive
-from session_viewer.sources import all_sources
-from session_viewer.sources.base import split_host
-from session_viewer.sources.claude import ClaudeSource, gptcode_model, resolve_pastes
-from session_viewer.sources.codex import CodexSource, strip_envelope
-from session_viewer.sources.gemini import GeminiSource
-from session_viewer.sources.hermes import parse_history
-from session_viewer.sources.t3 import T3Source
-from session_viewer.sources.vscode import VSCodeSource, load_session
+from agent_replay.sessions.config import Config
+from agent_replay.sessions.db import connect_writer
+from agent_replay.sessions.importer import import_host
+from agent_replay.sessions.indexer import Indexer
+from agent_replay.sessions.archive import Archive
+from agent_replay.sessions.sources import all_sources
+from agent_replay.sessions.sources.base import split_host
+from agent_replay.sessions.sources.claude import ClaudeSource, gptcode_model, resolve_pastes
+from agent_replay.sessions.sources.codex import CodexSource, strip_envelope
+from agent_replay.sessions.sources.gemini import GeminiSource
+from agent_replay.sessions.sources.hermes import parse_history
+from agent_replay.sessions.sources.t3 import T3Source
+from agent_replay.sessions.sources.vscode import VSCodeSource, load_session
 
 SID = "11111111-2222-3333-4444-555555555555"
 SID2 = "99999999-2222-3333-4444-555555555555"
@@ -377,7 +377,7 @@ def test_hermes_history_grouping(env):
             "\n# 2026-05-22 09:00:00\n+next day\n")
     assert [p for _, p in parse_history(data)] == ["Welcome", "line one\nline two", "next day"]
     conn, archive, tmp = env
-    from session_viewer.sources.hermes import HermesSource
+    from agent_replay.sessions.sources.hermes import HermesSource
 
     rel = "hermes/hosts/windows/hermes_history"
     archive.path(rel).parent.mkdir(parents=True)
@@ -403,8 +403,8 @@ def test_gemini_subagent_file(env):
 
 
 def test_cursor_old_composer_headers_and_orphans(tmp_path):
-    from session_viewer.sources.base import ExportContext
-    from session_viewer.sources.cursor import CursorSource
+    from agent_replay.sessions.sources.base import ExportContext
+    from agent_replay.sessions.sources.cursor import CursorSource
 
     db = tmp_path / "state.vscdb"
     con = sqlite3.connect(db)
@@ -434,7 +434,7 @@ def test_cursor_old_composer_headers_and_orphans(tmp_path):
 
 
 def test_imported_file_without_final_newline(env):
-    from session_viewer.sources.cursor import CursorSource
+    from agent_replay.sessions.sources.cursor import CursorSource
 
     conn, archive, tmp = env
     rel = "cursor/hosts/windows/projects/c-x/agent-transcripts/t1/t1.jsonl"
@@ -455,8 +455,8 @@ def test_hermes_export_version_reexports_every_message(env, tmp_path):
 
     import orjson
 
-    from session_viewer.sources import hermes
-    from session_viewer.sources.base import ExportContext
+    from agent_replay.sessions.sources import hermes
+    from agent_replay.sessions.sources.base import ExportContext
 
     conn, archive, _ = env
     db = tmp_path / "state.db"
@@ -481,8 +481,8 @@ def test_hermes_export_version_reexports_every_message(env, tmp_path):
 
 def test_hermes_history_hidden_only_when_one_session_holds_it(env):
     """Prompts scattered over several transcripts don't hide a history session."""
-    from session_viewer.indexer import Indexer
-    from session_viewer.sources.hermes import HermesSource
+    from agent_replay.sessions.indexer import Indexer
+    from agent_replay.sessions.sources.hermes import HermesSource
 
     conn, archive, _ = env
     for sid in ("hermes-history:w:1", "hermes-history:w:2", "hermes:a", "hermes:b"):

@@ -1,4 +1,4 @@
-name: Test Session Viewer and Agent Replay
+name: Test Agent Replay
 
 on:
   push:
@@ -38,7 +38,7 @@ jobs:
         run: |
           uv sync --locked
           npm ci --prefix web
-      - name: Check Replay source and build both packages
+      - name: Check the source and build the package and web UI
         run: |
           uv run --locked ruff check
           uv run --locked ruff format --check
@@ -64,6 +64,12 @@ jobs:
         run: |
           uv pip install --no-deps --reinstall dist/*.whl
           cd "$RUNNER_TEMP"
-          "$GITHUB_WORKSPACE/.venv/bin/session-viewer" --help
-          "$GITHUB_WORKSPACE/.venv/bin/agent-replay" run "$GITHUB_WORKSPACE/examples/replay/tasks" \
+          bin="$GITHUB_WORKSPACE/.venv/bin"
+          "$bin/agent-replay" --help
+          # The former names keep working: installed units and scripts use them.
+          "$bin/session-viewer" --help
+          "$bin/session-viewer" run --help | grep -- --window
+          "$bin/python" -m session_viewer --help
+          "$bin/python" -c "from session_viewer.config import load_config; load_config()"
+          "$bin/agent-replay" run "$GITHUB_WORKSPACE/examples/replay/tasks" \
             --agent "$GITHUB_WORKSPACE/examples/replay/solver.py" --engine docker --no-save

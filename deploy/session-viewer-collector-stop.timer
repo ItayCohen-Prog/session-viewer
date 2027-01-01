@@ -1,5 +1,5 @@
 [Unit]
-Description=Stop the Session Viewer collector at 06:00
+Description=Stop the Agent Replay collector at 06:00
 
 [Timer]
 OnCalendar=*-*-* 06:00:00

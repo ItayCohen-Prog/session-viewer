@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from "react";
 
 export interface Route {
-  /** First path segment: map | browse | messages | search | replay | status */
+  /** First path segment: replay | map | browse | messages | search | status */
   view: string;
   /** Remaining decoded path segments. */
   rest: string[];
@@ -23,7 +23,7 @@ function parse(hash: string): Route {
       return p;
     }
   });
-  return { view: decoded[0] || "map", rest: decoded.slice(1), params: new URLSearchParams(query), hash };
+  return { view: decoded[0] || "replay", rest: decoded.slice(1), params: new URLSearchParams(query), hash };
 }
 
 let current = parse(window.location.hash);

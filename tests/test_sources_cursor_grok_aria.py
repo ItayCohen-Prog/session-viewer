@@ -11,14 +11,14 @@ from pathlib import Path
 import orjson
 import pytest
 
-from session_viewer.archive import Archive
-from session_viewer.db import connect_writer
-from session_viewer.indexer import Indexer
-from session_viewer.sources import aria, cursor, grok_bot
-from session_viewer.sources.aria import AriaSource
-from session_viewer.sources.base import ExportContext
-from session_viewer.sources.cursor import CursorSource, pb_fields, root_message_ids, split_prompt, stamp_ts
-from session_viewer.sources.grok_bot import GrokBotSource
+from agent_replay.sessions.archive import Archive
+from agent_replay.sessions.db import connect_writer
+from agent_replay.sessions.indexer import Indexer
+from agent_replay.sessions.sources import aria, cursor, grok_bot
+from agent_replay.sessions.sources.aria import AriaSource
+from agent_replay.sessions.sources.base import ExportContext
+from agent_replay.sessions.sources.cursor import CursorSource, pb_fields, root_message_ids, split_prompt, stamp_ts
+from agent_replay.sessions.sources.grok_bot import GrokBotSource
 
 
 # -- harness ------------------------------------------------------------------------------

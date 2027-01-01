@@ -1,4 +1,4 @@
-from session_viewer.archive import MirrorRoot
+from agent_replay.sessions.archive import MirrorRoot
 
 
 def test_append_is_incremental_and_rewrite_keeps_version(env):
@@ -89,7 +89,7 @@ def test_equal_length_divergent_export_keeps_a_version(env):
 
 def test_sampled_append_gets_a_deferred_full_check(env, monkeypatch):
     """A large file appended after a sampled check is compared in full later, even unchanged."""
-    import session_viewer.archive as arch
+    import agent_replay.sessions.archive as arch
 
     conn, archive, tmp = env
     monkeypatch.setattr(arch, "FULL_VERIFY_MAX", 1024)  # treat small test files as "large"

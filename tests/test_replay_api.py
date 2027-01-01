@@ -3,8 +3,8 @@ import asyncio
 import httpx
 from replay_index import FIXTURE_SESSIONS, write_index
 
-from session_viewer.config import Config
-from session_viewer.server import create_app
+from agent_replay.sessions.config import Config
+from agent_replay.sessions.server import create_app
 
 
 def test_read_only_routes_and_scope(tmp_path, monkeypatch):

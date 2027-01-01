@@ -9,10 +9,10 @@ from pathlib import Path
 
 import orjson
 
-from session_viewer.config import load_config
-from session_viewer.db import connect_reader
-from session_viewer.labeler import redact
-from session_viewer.model import diagnostic_channels
+from .sessions.config import load_config
+from .sessions.db import connect_reader
+from .sessions.labeler import redact
+from .sessions.model import diagnostic_channels
 
 
 class IndexMissing(FileNotFoundError):
@@ -122,7 +122,7 @@ class Index:
     def open(cls, path: Path | None = None) -> Index:
         path = path or default_db_path()
         if not path.is_file():
-            raise IndexMissing(f"index not found at {path}; run 'session-viewer run' first")
+            raise IndexMissing(f"index not found at {path}; run 'agent-replay collect' first")
         conn = connect_reader(path)
         # Keep a consistent view if the collector commits during a report.
         conn.execute("BEGIN")

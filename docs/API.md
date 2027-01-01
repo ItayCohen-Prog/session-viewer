@@ -1,6 +1,6 @@
 # HTTP API
 
-The web server (`session-viewer serve`, default `http://127.0.0.1:8765`) serves the UI from
+The web server (`agent-replay serve`, default `http://127.0.0.1:8765`) serves the UI from
 `web/dist` and this JSON API. It only reads the index; the collector is the only writer.
 Times are Unix seconds (float). Session and message ids are opaque strings; URL-encode them.
 
@@ -144,9 +144,9 @@ Turns inside sessions, positioned around their session's dot (omit `session_id` 
  "subtopics": [{"session_id": "…", "idx": 0, "label": "…", "x": 0, "y": 0, "size": 0}]}
 ```
 
-## Agent Replay
+## Replay
 
-These GET routes use the same host policy and configured index as Session Viewer. They never launch an agent, execute a check or modify a config file.
+These GET routes use the same host policy and configured index as the rest of the web server. They never launch an agent, execute a check or modify a config file.
 
 | Route | Response |
 | --- | --- |

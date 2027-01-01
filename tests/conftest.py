@@ -4,9 +4,9 @@ from pathlib import Path
 import orjson
 import pytest
 
-from session_viewer.archive import Archive
-from session_viewer.db import connect_writer
-from session_viewer.indexer import Indexer
+from agent_replay.sessions.archive import Archive
+from agent_replay.sessions.db import connect_writer
+from agent_replay.sessions.indexer import Indexer
 
 
 @pytest.fixture(autouse=True)

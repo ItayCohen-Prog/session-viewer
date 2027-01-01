@@ -1,7 +1,7 @@
 """Agent Replay: turn archived coding-agent sessions into failure reports and evals.
 
-The archive, index, search and map still live in ``session_viewer``. This package
-reads that index and never writes to it.
+``agent_replay.sessions`` collects the archive and serves search, the map and the web UI.
+The modules beside it read that index and never write to it.
 """
 
 __version__ = "0.1.0"

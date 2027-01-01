@@ -3,8 +3,8 @@ import socket
 import threading
 import time
 
-from session_viewer import embed_service
-from session_viewer.config import Config
+from agent_replay.sessions import embed_service
+from agent_replay.sessions.config import Config
 
 
 def _cfg(tmp_path, server_script: str) -> Config:

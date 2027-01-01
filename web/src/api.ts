@@ -1,4 +1,4 @@
-// Typed client for the Session Viewer JSON API (see docs/API.md).
+// Typed client for the Agent Replay JSON API (see docs/API.md).
 
 export type Kind =
   | "user"

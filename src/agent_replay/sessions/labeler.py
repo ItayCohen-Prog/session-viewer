@@ -10,7 +10,6 @@ import time
 from pathlib import Path
 
 import httpx
-import numpy as np
 import orjson
 
 from .config import Config
@@ -56,6 +55,7 @@ def redact(text: str) -> str:
 
 def ctfidf_keywords(docs: list[str], top: int = 6) -> list[list[str]]:
     """Class-based TF-IDF: one doc per cluster → distinctive words for each cluster."""
+    import numpy as np
     from sklearn.feature_extraction.text import CountVectorizer
 
     if not docs:

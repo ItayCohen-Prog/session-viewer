@@ -1,4 +1,4 @@
-from session_viewer import pressure
+from agent_replay.sessions import pressure
 
 PMON = """# gpu         pid   type     sm    mem    enc    dec    jpg    ofa    command
 # Idx           #    C/G      %      %      %      %      %      %    name

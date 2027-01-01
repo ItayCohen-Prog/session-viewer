@@ -2,7 +2,7 @@
 
 Both the collector and the web server need embeddings, but the GPU should only hold the
 model while it is in use. Whichever process needs it first starts this supervisor
-(``python -m session_viewer.embed_service``). It takes an exclusive lock, runs
+(``python -m agent_replay.sessions.embed_service``). It takes an exclusive lock, runs
 ``llama-server`` and stops it (and itself) once no client has touched the ``last-used``
 file for ``idle_shutdown_seconds``, or as soon as other programs need the GPU or memory.
 """
@@ -26,7 +26,7 @@ from . import pressure
 from .config import Config, load_config
 
 LOCK_NAME = "embed-service.lock"
-UNIT = "session-viewer-embed"
+UNIT = "session-viewer-embed"  # former product name; the installed stop service names this unit
 TOUCH_NAME = "embed-service.last-used"
 ERROR_NAME = "embed-service.last-error"
 PAUSED = "paused: "  # prefix of a last-error that means "busy machine, try later"
@@ -109,7 +109,7 @@ def _spawn(cfg: Config) -> None:
     Starting it as a transient user unit keeps that out of the collector's and web
     server's cgroups and memory limits; it exits by itself when idle.
     """
-    cmd = [sys.executable, "-m", "session_viewer.embed_service"]
+    cmd = [sys.executable, "-m", "agent_replay.sessions.embed_service"]
     env = {**os.environ, "PYTHONUNBUFFERED": "1"}
     if shutil.which("systemd-run") and os.environ.get("XDG_RUNTIME_DIR"):
         r = subprocess.run(
@@ -170,7 +170,7 @@ def serve(cfg: Config) -> int:
     model = cfg.models_dir / cfg.embedding.local_model_file
     error_file = _error_file(cfg)
     if found is None or not model.exists():
-        msg = f"llama-server or model missing (run `session-viewer setup`): {found} {model}"
+        msg = f"llama-server or model missing (run `agent-replay setup`): {found} {model}"
         print(msg, file=sys.stderr)
         error_file.write_text(msg + "\n")
         return 2

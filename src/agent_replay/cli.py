@@ -1,4 +1,4 @@
-"""Command line entry point for the local replay workflow."""
+"""Command line entry point: ``agent-replay <command>``."""
 
 from __future__ import annotations
 
@@ -33,6 +33,7 @@ from .models import select_models
 from .report import render_report
 from .runner import render_run, run_suite
 from .sandbox import DEFAULT_IMAGE, ExecutionError, Sandbox
+from .sessions import cli as sessions
 from .taxonomy import FailureCategory as Category
 
 
@@ -208,10 +209,18 @@ def mcp(args):
     )
 
 
-def parser():
+def parser(former=False):
+    """All commands. ``former`` is for ``session-viewer``, where ``run`` has always collected."""
     ap = argparse.ArgumentParser(
-        prog="agent-replay", description="Find failure signals and run reviewed regression tasks."
+        prog="session-viewer" if former else "agent-replay",
+        description="Find the instructions that make your agents misbehave and prove the fix. "
+        "The evidence comes from a local archive of your agent sessions.",
+        epilog="session-viewer is the former name of agent-replay. Its run command is collect; "
+        "use agent-replay run to score tasks."
+        if former
+        else None,
     )
+    ap.add_argument("-v", "--verbose", action="store_true", help="log more while collecting")
     sub = ap.add_subparsers(dest="cmd", required=True)
     categories = [c.value for c in Category]
     for name, handler, help_text in [
@@ -223,6 +232,8 @@ def parser():
         ("runs", runs, "inspect saved run summaries or one run"),
         ("mcp", mcp, "serve local tools over stdio"),
     ]:
+        if former and name == "run":
+            continue
         p = sub.add_parser(name, help=help_text)
         p.set_defaults(func=handler)
         if name in {"run", "report", "runs", "suggest", "fixes"}:
@@ -361,11 +372,16 @@ def parser():
                 "--suite", type=Path, help="explicitly enable offline runs for this reviewed suite"
             )
             p.add_argument("--agent", type=Path, help="fixed offline adapter for MCP runs")
+    sessions.add_commands(sub, former_run=former)
     return ap
 
 
-def main(argv: list[str] | None = None) -> int:
-    args = parser().parse_args(argv)
+def main(argv: list[str] | None = None, *, former: bool = False) -> int:
+    args = parser(former).parse_args(argv)
+    if getattr(args, "archive", False):
+        # These run as services, so let an unexpected error reach the journal with its traceback.
+        sessions.setup_logging(args.verbose)
+        return args.func(args)
     try:
         return args.func(args) or 0
     except KeyError as e:

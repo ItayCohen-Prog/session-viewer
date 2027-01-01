@@ -3,12 +3,12 @@ import json
 from replay_index import FIXTURE_SESSIONS, write_index
 
 from agent_replay.cli import main
-from session_viewer.cli import main as session_viewer_main
+from agent_replay.sessions.cli import main as former_main
 
 
-def test_session_viewer_cli_still_requires_a_command():
+def test_former_cli_still_requires_a_command():
     try:
-        session_viewer_main([])
+        former_main([])
     except SystemExit as exc:
         assert exc.code != 0
     else:

@@ -1,6 +1,6 @@
 """Import another machine's agent transcripts into the archive.
 
-``session-viewer import-host windows /mnt/windows/Users/me [/mnt/windows/Users/other ...]``
+``agent-replay import-host windows /mnt/windows/Users/me [/mnt/windows/Users/other ...]``
 
 Every source copies the profile's data into ``<source>/hosts/<host>/…`` (the first
 profile) or ``<source>/hosts/<host>@<profile name>/…`` (any further profile), next to this
@@ -15,7 +15,7 @@ folders of every home directory in it are extracted with ``qemu-img`` and ``debu
 The import is idempotent and safe to interrupt: files are copied atomically, unchanged
 files are skipped, and database exports are rewritten only when the database changed.
 It only writes short transactions, so it can run while the collector is active; the
-collector (or ``session-viewer sync``) parses the new files.
+collector (or ``agent-replay sync``) parses the new files.
 """
 
 from __future__ import annotations

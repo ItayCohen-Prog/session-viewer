@@ -37,18 +37,18 @@ export function App() {
     case "search":
       body = <SearchView route={route} />;
       break;
-    case "replay":
-      body = <ReplayView route={route} />;
-      break;
-    case "status":
-      body = <StatusView />;
-      break;
-    default:
+    case "map":
       body = (
         <Suspense fallback={<div className="view-loading">Loading map…</div>}>
           <MapView />
         </Suspense>
       );
+      break;
+    case "status":
+      body = <StatusView />;
+      break;
+    default:
+      body = <ReplayView route={route} />;
   }
 
   return (

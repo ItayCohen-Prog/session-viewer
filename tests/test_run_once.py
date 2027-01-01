@@ -6,14 +6,14 @@ from datetime import datetime
 
 import pytest
 
-from session_viewer import cli
-from session_viewer import collector as collector_mod
-from session_viewer.archive import MirrorRoot
-from session_viewer.config import Config
-from session_viewer.indexer import Indexer
-from session_viewer.sources import t3 as t3_mod
-from session_viewer.sources.base import ExportContext, Source
-from session_viewer.sources.claude import hide_prompt_only_sessions
+from agent_replay.sessions import cli
+from agent_replay.sessions import collector as collector_mod
+from agent_replay.sessions.archive import MirrorRoot
+from agent_replay.sessions.config import Config
+from agent_replay.sessions.indexer import Indexer
+from agent_replay.sessions.sources import t3 as t3_mod
+from agent_replay.sessions.sources.base import ExportContext, Source
+from agent_replay.sessions.sources.claude import hide_prompt_only_sessions
 
 from conftest import write_jsonl
 
@@ -73,7 +73,7 @@ class Notes(Source):
         return [MirrorRoot("notes", self.root, "notes/files")]
 
     def parse(self, job):
-        from session_viewer.model import Msg
+        from agent_replay.sessions.model import Msg
 
         sid = f"notes:{job.path.stem}"
         job.session(sid, "notes", title=job.path.stem)

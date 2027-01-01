@@ -1,6 +1,6 @@
 ---
 name: replay
-description: Search local Session Viewer history, explain failure signals, review Agent Replay eval runs or find and fix the agent instructions that cause bad behavior.
+description: Search the local history of agent sessions, explain failure signals, review Agent Replay eval runs or find and fix the agent instructions that cause bad behavior.
 ---
 
 # Investigate with Agent Replay

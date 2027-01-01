@@ -351,7 +351,7 @@ function Signals() {
                 <p className="rp-empty">
                   {data.sessions_scanned
                     ? "No matching signals. Try a different source or a wider window."
-                    : "No indexed sessions yet. Run Session Viewer to collect your first archive."}
+                    : "No indexed sessions yet. Run agent-replay collect to build your first archive."}
                 </p>
               )}
               {(offset > 0 || data.matching > pageSize) && (
@@ -388,8 +388,8 @@ export function ReplayView({ route }: { route: Route }) {
     <div className="rp">
       <div className="rp-inner">
         <header className="rp-row">
-          <h1>Agent Replay</h1>
-          <nav aria-label="Agent Replay">
+          <h1>Replay</h1>
+          <nav aria-label="Replay">
             {tabs.map(([path, label]) => (
               <a key={path} href={"#/replay" + (path && "/" + path)} aria-current={tab === path ? "page" : undefined}>
                 {label}

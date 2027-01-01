@@ -1,5 +1,5 @@
 [Unit]
-Description=Collect new Session Viewer sessions at night
+Description=Collect new agent sessions for Agent Replay at night
 
 [Timer]
 # Every 15 minutes from 03:00 to 05:45. Once a run has finished everything, the later ones

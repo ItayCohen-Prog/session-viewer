@@ -1,4 +1,4 @@
-"""Command line entry point: ``session-viewer <command>``."""
+"""The commands that collect, index, map and serve the archive, for ``agent_replay.cli``."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ from datetime import datetime, timedelta
 from .config import Config, load_config
 
 
-def _setup_logging(verbose: bool) -> None:
+def setup_logging(verbose: bool) -> None:
     logging.basicConfig(
         level=logging.DEBUG if verbose else logging.INFO,
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
@@ -33,7 +33,7 @@ def _only_collector(cfg: Config):
         fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
         fh.close()
-        print("another session-viewer process is collecting already", file=sys.stderr)
+        print("another agent-replay process is collecting already", file=sys.stderr)
         return None
     return fh
 
@@ -165,7 +165,7 @@ def cmd_import_host(args) -> int:
     totals = import_host(cfg, args.host, [Path(p) for p in args.profiles], only=only, full=args.full)
     for name, n in sorted(totals.items()):
         print(f"{name}: {n} files changed")
-    print("The next nightly run indexes the new files; `session-viewer run` does it now.")
+    print("The next nightly run indexes the new files; `agent-replay collect` does it now.")
     return 0
 
 
@@ -175,51 +175,52 @@ def cmd_setup(args) -> int:
     return setup(load_config(), force=args.force)
 
 
-def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(prog="session-viewer", description=__doc__)
-    ap.add_argument("-v", "--verbose", action="store_true")
-    sub = ap.add_subparsers(dest="cmd", required=True)
-
-    p = sub.add_parser("run", help="collect everything new once: archive, index, embed, map")
+def add_commands(sub, *, former_run: bool) -> None:
+    """Add the archive commands. ``former_run`` also names ``collect`` by its old name, ``run``."""
+    p = sub.add_parser("collect", aliases=["run"] if former_run else [],
+                       help="collect everything new once: archive, index, embed, map")
     p.add_argument("--window", metavar="HH:MM-HH:MM",
                    help="do nothing outside these hours, or when a run in them has finished everything")
-    p.set_defaults(func=cmd_run)
+    p.set_defaults(func=cmd_run, archive=True)
 
     p = sub.add_parser("sync", help="copy new transcripts into the archive and index them once")
     p.add_argument("--full", action="store_true", help="re-export database sources from scratch")
     p.add_argument("--embed", action="store_true", help="also embed new text")
     p.add_argument("--map", action="store_true", help="also rebuild the semantic map")
-    p.set_defaults(func=cmd_sync)
+    p.set_defaults(func=cmd_sync, archive=True)
 
     p = sub.add_parser("daemon", help="collect continuously instead of once a night")
-    p.set_defaults(func=cmd_daemon)
+    p.set_defaults(func=cmd_daemon, archive=True)
 
     p = sub.add_parser("serve", help="run the web UI")
     p.add_argument("--host")
     p.add_argument("--port", type=int)
-    p.set_defaults(func=cmd_serve)
+    p.set_defaults(func=cmd_serve, archive=True)
 
     p = sub.add_parser("status", help="print collector status")
-    p.set_defaults(func=cmd_status)
+    p.set_defaults(func=cmd_status, archive=True)
 
     p = sub.add_parser("setup", help="download llama.cpp and the embedding model")
     p.add_argument("--force", action="store_true")
-    p.set_defaults(func=cmd_setup)
+    p.set_defaults(func=cmd_setup, archive=True)
 
     p = sub.add_parser("import-host", help="copy another machine's transcripts into the archive")
     p.add_argument("host", help="name for the machine, e.g. windows")
     p.add_argument("profiles", nargs="+", help="user profile directories (or a WSL ext4.vhdx)")
     p.add_argument("--only", help="comma-separated source names")
     p.add_argument("--full", action="store_true", help="re-export databases even if unchanged")
-    p.set_defaults(func=cmd_import_host)
+    p.set_defaults(func=cmd_import_host, archive=True)
 
     p = sub.add_parser("map", help="embed pending text and rebuild the semantic map now")
     p.add_argument("--no-embed", action="store_true")
-    p.set_defaults(func=cmd_map)
+    p.set_defaults(func=cmd_map, archive=True)
 
-    args = ap.parse_args(argv)
-    _setup_logging(args.verbose)
-    return args.func(args)
+
+def main(argv: list[str] | None = None) -> int:
+    """The former ``session-viewer`` command: all of ``agent-replay``, where ``run`` collects."""
+    from agent_replay.cli import main as agent_replay
+
+    return agent_replay(argv, former=True)
 
 
 if __name__ == "__main__":
