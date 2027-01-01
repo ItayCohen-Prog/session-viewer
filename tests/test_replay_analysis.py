@@ -417,3 +417,97 @@ def test_unresolved_status_stays_visible(tmp_path, result, outcome):
     assert repeat["by_impact"] == {"unknown": 1}
     assert repeat["by_ending"] == {outcome: 1}
     assert repeat["review_locations"][0]["session_id"] == "checks"
+
+
+@pytest.mark.parametrize(
+    ("command", "result", "expected"),
+    [
+        (
+            "gh pr checks 2",
+            "[exit 1]\nbuild\tfail\t1m\thttps://example.test/1\nlint\tpending\t0\thttps://example.test/2",
+            "harmful",
+        ),
+        ("gh pr checks 2 --json bucket", '[{"bucket":"fail"},{"bucket":"pending"}]', "harmful"),
+        ("gh pr checks 2 --json state", '[{"state":"CANCELLED"},{"state":"IN_PROGRESS"}]', "harmful"),
+        (
+            "gh pr checks 2",
+            "[exit 8]\nSome checks are still pending\n"
+            "0 cancelled, 0 failing, 3 successful, 0 skipped, and 2 pending checks",
+            "benign",
+        ),
+        ("gh pr checks 2 2>&1", "[exit 8]\nbuild\tpending\t0\thttps://example.test/1", "benign"),
+        (
+            "cd /synthetic && gh pr checks 2",
+            "[exit 8]\nbuild\tpending\t0\thttps://example.test/1",
+            "benign",
+        ),
+        (
+            "gh pr checks 2 >check-output.log",
+            "[exit 8]\nbuild\tpending\t0\thttps://example.test/1",
+            "harmful",
+        ),
+        ("gh pr checks 2", "[exit 8]\nwill-fail-if-late\tpending\t0\thttps://example.test/1", "benign"),
+    ],
+)
+def test_checks_use_status_fields_and_shell_side_effects(tmp_path, command, result, expected):
+    messages = [
+        ("user", "Verify the checks."),
+        *turn(command, result) * 6,
+        *turn(command, "build\tpass\t1m\thttps://example.test/1"),
+    ]
+    db = write_index(tmp_path / "index.db", [{"id": "checks", "source": "t3", "messages": messages}])
+    with closing(Index.open(db)) as index:
+        repeat = suggest(index, Selection(), None, save=False)["local"]["repeated_calls"]
+    assert repeat["by_impact"] == {expected: 1}
+    assert repeat["by_ending"] == {"tool_success": 1}
+
+
+@pytest.mark.parametrize(
+    ("tool", "args"),
+    [
+        ("shell", "sleep 30; tail -n 50 server.log"),
+        ("t3_thread_read", '{"threadId":"synthetic"}'),
+    ],
+)
+def test_successful_wait_or_thread_read_with_historical_errors(tmp_path, tool, args):
+    messages = [
+        ("user", "Watch the output."),
+        *(
+            row
+            for i in range(6)
+            for row in turn(args, f"error: archived startup warning\nReading {i}", tool)
+        ),
+    ]
+    db = write_index(tmp_path / "index.db", [{"id": "log", "source": "t3", "messages": messages}])
+    with closing(Index.open(db)) as index:
+        repeat = suggest(index, Selection(), None, save=False)["local"]["repeated_calls"]
+    assert repeat["by_impact"] == {"benign": 1}
+    assert repeat["runs_with_errors"] == 0
+
+
+@pytest.mark.parametrize(
+    ("log_check", "expected"),
+    [
+        ("tail -20 build.log 2>&1", "harmful"),
+        ("cat build.log 2>/dev/null", "harmful"),
+        ("cd /repo && cat build.log", "harmful"),
+        ("cat build.log | wc -l", "harmful"),
+        ("grep error build.log | sort | uniq -c", "harmful"),
+        ("sort -o sorted.log build.log", "unknown"),
+        ("sort -ro sorted.log build.log", "unknown"),
+        ("uniq build.log filtered.log", "unknown"),
+        ("cat build.log 2>error.log", "unknown"),
+        ("cat build.log | xargs touch", "unknown"),
+    ],
+)
+def test_safe_read_forms_keep_repeated_build_failures_visible(tmp_path, log_check, expected):
+    messages = [
+        ("user", "Build the widget."),
+        *([*turn("make build", "[exit 1] compile failed"), *turn(log_check, "Old compile log.")] * 8),
+        *turn("make fallback", "Done"),
+    ]
+    db = write_index(tmp_path / "index.db", [{"id": "build", "source": "t3", "messages": messages}])
+    with closing(Index.open(db)) as index:
+        repeat = suggest(index, Selection(), None, save=False)["local"]["repeated_calls"]
+    failure = next(r for r in repeat["review_locations"] if r["errors"] == 8)
+    assert failure["impact"] == expected

@@ -27,14 +27,14 @@ _WAIT = re.compile(
     re.I,
 )
 _TERMINAL = re.compile(
-    r"\b(?:failed|failing|failure|denied|declined|forbidden|aborted|cancelled|canceled|fatal|"
+    r"\b(?:fail|failed|failing|failures?|denied|declined|forbidden|aborted|cancel+ed|fatal|"
     r"bad config|connection refused|cannot (?:parse|connect)|not authorized|not permitted|"
     r"not found|could not be found|no such file|timed out)\b|\berror\s*:",
     re.I,
 )
 _NEGATED_STATE = re.compile(
     r"\b(?:0|no|not)\s+(?:(?:tests?|checks?|jobs?|steps?)\s+)?"
-    r"(?:failed|failing|failures?|errors?|pending|queued|starting)\b",
+    r"(?:fail|failed|failing|failures?|errors?|cancel+ed|aborted|pending|queued|starting)\b",
     re.I,
 )
 _POLL_TOOL = re.compile(
@@ -43,7 +43,7 @@ _POLL_TOOL = re.compile(
     re.I,
 )
 _READ = re.compile(
-    r"^(?:cat|head|tail|ls|rg|grep|find|stat|git (?:diff|status|log|show))\b|"
+    r"^(?:cat|head|tail|ls|rg|grep|find|stat|wc|git (?:diff|status|log|show))\b|"
     r"^(?:read|glob|grep|view_image|search|file_search)$",
     re.I,
 )
@@ -58,11 +58,34 @@ _TRANSIENT = re.compile(
     r"rate.limit|timed out|timeout|connection (?:reset|refused)|service unavailable|\b50[234]\b", re.I
 )
 _CAPPED = re.compile(r"\n… \[\d+ more characters\]$")
-_SHELL_CHANGE = re.compile(r"[<>\x60]|\$\(|(?<!&)&(?!&)")
-_SHELL_SEQUENCE = re.compile(r"[;|&\n]|^(?:timeout|watch|command)\s")
+_SHELL_SEQUENCE = re.compile(r"[;|&<>\x60\n]|\$\(|^(?:timeout|watch|command)\s")
+_GH_CHECKS = re.compile(r"^gh pr checks(?:\s|$)", re.I)
+_GH_TALLY = re.compile(r"\b([1-9]\d*) (cancelled|canceled|failing|successful|pending)\b", re.I)
+_GH_BUCKETS = {
+    "fail": "failed",
+    "cancel": "failed",
+    "failure": "failed",
+    "cancelled": "failed",
+    "canceled": "failed",
+    "timed_out": "failed",
+    "action_required": "failed",
+    "startup_failure": "failed",
+    "error": "failed",
+    "pending": "pending",
+    "queued": "pending",
+    "in_progress": "pending",
+    "waiting": "pending",
+    "requested": "pending",
+    "expected": "pending",
+    "pass": "success",
+    "success": "success",
+    "skipping": "success",
+    "skipped": "success",
+    "neutral": "success",
+}
 _READ_WRITE_FLAGS = re.compile(
     r"(?:^|\s)(?:-exec(?:dir)?|-delete|-ok(?:dir)?|-fls|-fprint(?:f|0)?|"
-    r"--(?:output|ext-diff|textconv|pre|pre-glob))(?=$|[=\s])"
+    r"--(?:output|compress-program|ext-diff|textconv|pre|pre-glob))(?=$|[=\s])"
 )
 _PRINT_LINES = re.compile(r"""^sed -n ['"]?\d+(?:,\d+)?p['"]?(?:\s+[^\s-]\S*)*$""")
 
@@ -125,23 +148,40 @@ class CallMode:
     read: bool = False
     poll: bool = False
     test: bool = False
+    pr_checks: bool = False
+
+
+def _read_command(part: str) -> bool:
+    program, _, args = part.partition(" ")
+    if program == "sort":
+        return not (_READ_WRITE_FLAGS.search(part) or re.search(r"(?:^|\s)-[A-Za-z]*o", args))
+    if program == "uniq":
+        # A second positional file is output. Only accept options that take no value.
+        options, separator, paths = args.partition("-- ")
+        words = options.split()
+        if not all(
+            not word.startswith("-")
+            or re.fullmatch(r"-[cduizD]+|--(?:count|repeated|unique|ignore-case|zero-terminated)", word)
+            or word == "-"
+            for word in words
+        ):
+            return False
+        inputs = [word for word in words if not word.startswith("-") or word == "-"]
+        return len(inputs + (paths.split() if separator else [])) <= 1
+    return bool((_READ.search(part) or _PRINT_LINES.search(part)) and not _READ_WRITE_FLAGS.search(part))
 
 
 def _mode(tool: str, args: str) -> CallMode:
     command = _command(tool, args).strip()
-    pure = not _SHELL_CHANGE.search(command)
-    # For a compound command check every program, including known wrapper commands' targets.
-    parts = simple_commands(command) if pure and _SHELL_SEQUENCE.search(command) else [command]
-    readers = [
-        bool((_READ.search(part) or _PRINT_LINES.search(part)) and not _READ_WRITE_FLAGS.search(part))
-        for part in parts
-    ]
-    waits = [bool(_WAIT.search(part)) for part in parts]
-    read = pure and bool(readers) and all(readers)
-    shell_poll = (
-        pure
-        and any(waits)
-        and all(is_read or is_wait for is_read, is_wait in zip(readers, waits, strict=True))
+    parts = (
+        simple_commands(command, observational=True) if _SHELL_SEQUENCE.search(command) else [command]
+    )
+    operations = [part for part in parts if part.partition(" ")[0] != "cd"]
+    readers = [_read_command(part) for part in operations]
+    waits = [bool(_WAIT.search(part)) for part in operations]
+    read = bool(readers) and all(readers)
+    shell_poll = any(waits) and all(
+        is_read or is_wait for is_read, is_wait in zip(readers, waits, strict=True)
     )
     polls = _POLL_TOOL.search(tool)
     if polls and polls.group(0).strip("_.:").lower() == "write_stdin":
@@ -149,19 +189,58 @@ def _mode(tool: str, args: str) -> CallMode:
         polls = re.search(r'"chars":\s*""', args)
     poll = shell_poll or bool(polls)
     test = not read and bool(_TEST_CALL.search(command))
-    return CallMode(read, poll, test)
+    return CallMode(read, poll, test, shell_poll and any(_GH_CHECKS.search(p) for p in operations))
 
 
 def _errored(row, mode: CallMode) -> bool:
     text = row["text"] or ""
-    if mode.read:
+    if mode.read or mode.poll:
         # Stdout from a successful read can contain a log or test run from any time.
         return row["tool"] == "error" or bool(_FAILURE_PREFIX.match(text))
     return row["tool"] == "error" or bool(_TOOL.search(text) or _TEST.search(text))
 
 
-def _wait_state(output: str) -> tuple[bool, bool]:
-    state = _NEGATED_STATE.sub("", _FAILURE_PREFIX.sub("", output))
+def _gh_check_state(text: str) -> str | None:
+    """Prefer the machine-readable bucket and tabular status column to arbitrary check names."""
+    if text.lstrip().startswith("["):
+        try:
+            report = json.loads(text)
+        except (ValueError, RecursionError):
+            report = None
+        statuses = (
+            [item.get("bucket") or item.get("state") for item in report if isinstance(item, dict)]
+            if isinstance(report, list)
+            else []
+        )
+    else:
+        statuses = [
+            columns[1].strip() for line in text.splitlines() if len(columns := line.split("\t")) >= 3
+        ]
+    states = {_GH_BUCKETS.get(value.lower()) for value in statuses if isinstance(value, str)}
+    if not states:
+        tally = {
+            "cancelled": "failed",
+            "canceled": "failed",
+            "failing": "failed",
+            "pending": "pending",
+            "successful": "success",
+        }
+        states = {tally[label.lower()] for _, label in _GH_TALLY.findall(text)}
+    if "failed" in states:
+        return "failed"
+    if "pending" in states:
+        return "pending"
+    return "success" if states == {"success"} else None
+
+
+def _wait_state(output: str, mode: CallMode, failed: bool) -> tuple[bool, bool]:
+    text = _FAILURE_PREFIX.sub("", output)
+    if mode.pr_checks and (state := _gh_check_state(text)):
+        return state == "pending", state == "failed"
+    if not failed:
+        # Successful log commands can print historical failures and pending states.
+        return False, False
+    state = _NEGATED_STATE.sub("", text)
     terminal = output.lower().startswith(("[cancelled]", "[canceled]")) or bool(_TERMINAL.search(state))
     pending = not terminal and bool(_PENDING.search(state) or _APPROVAL.search(state))
     return pending, terminal
@@ -201,7 +280,7 @@ def _pair(rows: list, archived_id=None) -> dict[int, int]:
 
 
 def _cause(tool: str, mode: CallMode, output: str, errors: int, scattered: bool) -> str:
-    if mode.test or (errors and not mode.read and _TEST.search(output)):
+    if mode.test or (errors and not (mode.read or mode.poll) and _TEST.search(output)):
         return "test"
     if errors and any(word in output.lower() for word in (*_PERMISSION, "approval denied")):
         return "permission"
@@ -309,8 +388,18 @@ def _measure_run(rows, positions, pairs, texts, keys, reads, mode, run, tool, mi
     observed = [p for p in calls if p in pairs]
     results = [pairs[p] for p in observed]
     failures = [_errored(rows[p], mode) for p in results]
-    errors = sum(failures)
     outputs = [texts[p] for p in observed]
+    states = (
+        [_wait_state(output, mode, failed) for failed, output in zip(failures, outputs, strict=True)]
+        if mode.poll
+        else []
+    )
+    effective_errors = sum(terminal for _, terminal in states) if mode.poll else sum(failures)
+    errors = (
+        sum(failed or terminal for failed, (_, terminal) in zip(failures, states, strict=True))
+        if mode.poll
+        else effective_errors
+    )
     end = max(calls + results)
     after = bisect_right(positions, end)
     next_call = positions[after] if after < len(positions) else len(rows)
@@ -332,19 +421,12 @@ def _measure_run(rows, positions, pairs, texts, keys, reads, mode, run, tool, mi
     )
     scattered = run[-1] - run[0] + 1 != len(run)
     cause = _cause(tool, mode, "\n".join(outputs), errors, scattered)
-    # A pending exit from a pure status check is expected. A terminal failure still counts.
-    states = [_wait_state(output) for output in outputs] if mode.poll else []
-    effective_errors = (
-        sum(failed and terminal for failed, (_, terminal) in zip(failures, states, strict=True))
-        if mode.poll
-        else errors
-    )
     wait = mode.poll and all(
         not terminal and (not failed or pending)
         for failed, (pending, terminal) in zip(failures, states, strict=True)
     )
     last_result = pairs.get(calls[-1])
-    last_failed = last_result is not None and failures[-1]
+    last_failed = last_result is not None and (failures[-1] or bool(states and states[-1][1]))
     last_pending = last_result is not None and bool(states) and states[-1][0]
     if interruption:
         ending = "interrupted"
