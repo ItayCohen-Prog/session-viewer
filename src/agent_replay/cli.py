@@ -8,7 +8,7 @@ import math
 import sqlite3
 import subprocess
 import sys
-from contextlib import closing
+from contextlib import closing, nullcontext
 from pathlib import Path
 
 from .adapters import Chat, Imported, Script
@@ -78,7 +78,8 @@ def report(args):
 
 
 def suggest_fixes(args):
-    with closing(Index.open()) as idx:
+    destination = step_04_findings.destination(args.findings) if args.findings else nullcontext()
+    with destination as findings, closing(Index.open()) as idx:
         selection = select_models(idx, use=args.use_model, all_models=args.all_models)
         analyst = None
         if args.analyst and not args.dry_run:
@@ -96,13 +97,14 @@ def suggest_fixes(args):
             save=not args.no_save,
             progress=lambda line: print(line, file=sys.stderr),
         )
-    if args.findings:
-        step_04_findings.write(args.findings, "# Agent Replay findings\n\n" + render(result) + "\n")
-    if args.json:
-        output(result)
-    else:
-        print("\n".join(selection.lines()))
-        print(render(result))
+        rendered = render(result) if findings or not args.json else ""
+        if args.json:
+            output(result)
+        else:
+            print("\n".join(selection.lines()))
+            print(rendered)
+        if findings:
+            findings.write("# Agent Replay findings\n\n" + rendered + "\n")
 
 
 def workflow(args):

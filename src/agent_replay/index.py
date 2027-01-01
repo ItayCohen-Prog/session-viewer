@@ -162,23 +162,34 @@ class Index:
             (session_id,),
         )
 
+    def raw_record(self, ref: str, *, max_bytes: int | None = None):
+        """Read one archived record without letting its reference escape the archive."""
+        config = load_config()
+        root = (
+            config.archive_dir if config.db_path == self.path else self.path.parent / "archive"
+        ).resolve()
+        try:
+            name, offset, length = ref.rsplit(":", 2)
+            path = (root / name).resolve()
+            size = int(length)
+            if (
+                not path.is_relative_to(root)
+                or size <= 0
+                or (max_bytes is not None and size > max_bytes)
+            ):
+                return None
+            with path.open("rb") as file:
+                file.seek(int(offset))
+                return orjson.loads(file.read(size))
+        except (OSError, ValueError):
+            return None
+
     def full_text(self, row) -> str:
         """Read a capped message back from the local archive. Fall back to the indexed text."""
         text = row["text"] or ""
         if len(text) >= (row["text_len"] or 0) or not row["raw_ref"]:
             return text
-        config = load_config()
-        root = config.archive_dir if config.db_path == self.path else self.path.parent / "archive"
-        try:
-            name, offset, length = row["raw_ref"].rsplit(":", 2)
-            path = (root / name).resolve()
-            if not path.is_relative_to(root.resolve()):
-                return text
-            with path.open("rb") as file:
-                file.seek(int(offset))
-                pending = [orjson.loads(file.read(int(length)))]
-        except (OSError, ValueError):
-            return text
+        pending = [self.raw_record(row["raw_ref"])]
         best = text
         while pending:
             value = pending.pop()

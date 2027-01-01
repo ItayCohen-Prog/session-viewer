@@ -198,11 +198,9 @@ class Lead:
         """Read a cited live rule first, then questions the user called needless, then the rest."""
         if self.causal:
             return 0
-        if "needless_question" in self.cluster.signals or any(
-            i.measured_impact for i in self.cluster.incidents
-        ):
+        if "needless_question" in self.cluster.signals:
             return 1
-        return 2
+        return 2 if any(i.noticed for i in self.cluster.incidents) else 3
 
     def packet(self, case: str, names: dict[str, str]) -> str:
         c = self.cluster
@@ -276,9 +274,10 @@ def current_leads(triage: Triage, index: Index) -> tuple[list[Lead], dict[str, i
             editable = [(rule, path) for rule, path in kept if disk.count(path, rule.text) == 1]
             if kept and blamed and not editable:
                 dropped["rule_repeated_in_file"] += 1
-            elif not measured and not editable and (not home or len(item.incidents) < 2):
+            elif not editable and (not home or len(item.incidents) < 2):
                 # Neither an edit nor a new rule would have a place to go.
-                dropped["no_instruction_file"] += 1
+                reason = "measured_without_instruction_target" if measured else "no_instruction_file"
+                dropped[reason] += 1
             else:
                 leads.append(Lead(item, editable[:3], home, files))
     leads.sort(key=lambda lead: (lead.tier, -lead.cluster.rank * (2 if lead.rules else 1)))
@@ -808,6 +807,7 @@ _DROPPED = {
     "rule_file_not_found": "blame a rule whose file is not on this machine",
     "rule_repeated_in_file": "blame a rule that is in its file more than once, so no edit is safe",
     "no_instruction_file": "have no known instruction file on this machine to change",
+    "measured_without_instruction_target": "have measured impact and need local review without an actionable instruction",
     "one_off_without_a_rule": "happened once with no rule involved",
 }
 
@@ -843,8 +843,24 @@ def render(result: dict) -> str:
         lines.append(
             f"{repeats['runs_with_errors']:,} repeat runs had a recorded tool error, "
             f"{repeats['runs_with_intervention']:,} had an adjacent correction or interruption, "
-            f"and {repeats['runs_with_timestamps']:,} had usable timestamps."
+            f"and {repeats['runs_with_timestamps']:,} had elapsed time. "
+            f"{repeats['calls_without_matched_result']:,} calls had no matched result."
         )
+    if repeats["skipped_inputs"]:
+        counts = ", ".join(
+            f"{n:,} {reason.replace('_', ' ')}"
+            for reason, n in sorted(repeats["skipped_inputs"].items())
+        )
+        lines.append(f"Calls excluded from repeat matching: {counts}.")
+    if repeats["review_locations"]:
+        lines.append("\nRepeat evidence to inspect locally")
+        for item in repeats["review_locations"]:
+            elapsed = "time unavailable" if item["seconds"] is None else f"{item['seconds']:.1f}s"
+            lines.append(
+                f"- {item['session_id']} at {item['first']}–{item['last']}, {item['impact']}, "
+                f"{item['errors']} errors in {item['results']} matched results across {item['calls']} calls, "
+                f"{elapsed}, ~{item['estimated_output_tokens']} output tokens, {item['ending']}."
+            )
     if blind := local["incidents_without_readable_rules"]:
         lines.append(f"{_count(blind, 'incident')} came from sessions that did not record their rules.")
     dropped = local["dropped_before_model"]

@@ -1,5 +1,6 @@
 """Build a complete result and optionally write a private Markdown report."""
 
+from contextlib import contextmanager
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
@@ -17,11 +18,15 @@ def run(found, reviewed, *, save=True):
     return result
 
 
-def write(path: Path, markdown: str) -> None:
+@contextmanager
+def destination(path: Path):
+    """Reserve a private file beside the destination before paid analysis begins."""
+    if path.is_dir():
+        raise ValueError(f"findings destination is a directory: {path}")
     with NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as file:
         pending = Path(file.name)
         try:
-            file.write(markdown)
+            yield file
             file.close()
             pending.replace(path)
         finally:

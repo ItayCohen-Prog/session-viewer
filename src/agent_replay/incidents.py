@@ -14,6 +14,7 @@ import os
 import re
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
+from functools import lru_cache
 from urllib.parse import parse_qs
 
 from .analysis.step_02_measure.repeats import Repeat, coverage, measure
@@ -299,7 +300,7 @@ class _Turn:
 def _rows(index: Index, session_id: str):
     # Long results matter only at their edges. Never load whole logs.
     return index.conn.execute(
-        "SELECT uid, seq, ts, kind, final, tool, direction, author, model, text_len, CASE "
+        "SELECT uid, raw_ref, seq, ts, kind, final, tool, direction, author, model, text_len, CASE "
         "WHEN kind='tool_result' AND length(text)>3000 THEN substr(text,1,1500)||char(10)||substr(text,-1500) "
         "ELSE text END AS text "
         "FROM messages WHERE session_id=? AND inherited=0 AND (kind IN "
@@ -309,8 +310,38 @@ def _rows(index: Index, session_id: str):
     )
 
 
+def cursor_cli_call_ids(index: Index):
+    """Recover pairing from existing Cursor CLI archives without reindexing them."""
+
+    @lru_cache(maxsize=2)
+    def record(ref):
+        return index.raw_record(ref, max_bytes=2_000_000)
+
+    def identifier(row):
+        ref = row["raw_ref"]
+        if not ref:
+            return None
+        data = record(ref)
+        parts = data.get("content") if isinstance(data, dict) else None
+        ordinal = row["uid"].rsplit(":", 1)[-1]
+        if isinstance(parts, list) and ordinal.isascii() and ordinal.isdecimal() and len(ordinal) < 8:
+            offset = int(ordinal)
+            if offset < len(parts) and isinstance(part := parts[offset], dict):
+                if part.get("type") == row["kind"].replace("_", "-"):
+                    value = part.get("toolCallId")
+                    return value if isinstance(value, str) and value else None
+        return None
+
+    return identifier
+
+
 def scan_session(
-    index: Index, session, selection: Selection, *, repeat_groups: list[list[Repeat]] | None = None
+    index: Index,
+    session,
+    selection: Selection,
+    *,
+    repeat_locations: list[tuple[str, int, Repeat]] | None = None,
+    skipped_inputs: Counter | None = None,
 ) -> list[Incident]:
     turns: list[_Turn] = []
     earlier: list[str] = []
@@ -323,7 +354,10 @@ def scan_session(
                 earlier.append(turns[-1].text)
         elif turns:
             turns[-1].add(row)
+        elif skipped_inputs is not None and row["kind"] == "tool_call":
+            skipped_inputs["outside_turn"] += 1
     found = []
+    archived_id = cursor_cli_call_ids(index) if session["harness"] == "Cursor Agent CLI" else None
     for i, turn in enumerate(turns):
         model = turn.model or (session["model"] if len(model_names(session)) <= 1 else None)
         if not selection.includes(model):
@@ -334,9 +368,14 @@ def scan_session(
             & turn.signals.keys()
         )
         following = turns[i + 1] if i + 1 < len(turns) else None
-        repeats = measure(turn.rows, feedback_at=following.when if following and correction else None)
-        if repeat_groups is not None and repeats:
-            repeat_groups.append(repeats)
+        repeats = measure(
+            turn.rows,
+            feedback_at=following.when if following and correction else None,
+            skipped=skipped_inputs,
+            archived_id=archived_id,
+        )
+        if repeat_locations is not None:
+            repeat_locations.extend((session["id"], turn.seq, repeat) for repeat in repeats)
         if harmful := sum(r.impact == "harmful" for r in repeats):
             turn.signals["tool_loop"] = harmful
         elif turn.signals["tool_errors"] and any(r.impact == "unknown" for r in repeats):
@@ -619,9 +658,14 @@ def triage(index: Index, selection: Selection, *, source=None, project=None, rec
 
 
 def triage_sessions(index: Index, selection: Selection, sessions: list) -> Triage:
-    repeat_groups: list[list[Repeat]] = []
+    repeat_locations: list[tuple[str, int, Repeat]] = []
+    skipped_inputs: Counter = Counter()
     flagged = [
-        i for s in sessions for i in scan_session(index, s, selection, repeat_groups=repeat_groups)
+        i
+        for s in sessions
+        for i in scan_session(
+            index, s, selection, repeat_locations=repeat_locations, skipped_inputs=skipped_inputs
+        )
     ]
     incidents = dedupe(flagged)
     cache: dict[str, list[Rule]] = {}
@@ -629,5 +673,10 @@ def triage_sessions(index: Index, selection: Selection, sessions: list) -> Triag
         item.loaded = _instructions(index, item.session_id, cache)
         item.rules = match_rules(item, item.loaded)
     return Triage(
-        len(sessions), len(flagged), incidents, cluster(incidents), selection, coverage(repeat_groups)
+        len(sessions),
+        len(flagged),
+        incidents,
+        cluster(incidents),
+        selection,
+        coverage(repeat_locations, skipped_inputs),
     )

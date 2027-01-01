@@ -5,20 +5,24 @@ from __future__ import annotations
 import json
 import math
 import re
+from bisect import bisect_right
 from collections import Counter, defaultdict
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
+from itertools import accumulate, pairwise
 
+from ...index import diagnostic_text
 from ...mining import _ABORT, _MISSING, _PERMISSION, _TEST, _TOOL
 
 _APPROVAL = re.compile(
     r"approval (?:is )?(?:needed|required|pending|denied)|awaiting (?:approval|permission)", re.I
 )
 _PENDING = re.compile(
-    r"\b(?:in.progress|still running|pending|queued|in.process|background|timed out waiting)\b", re.I
+    r"\b(?:in[ -]progress|still running|pending|queued|in[ -]process|activating|starting|timed out waiting)\b",
+    re.I,
 )
 _WAIT = re.compile(
     r"(?:^|[;&|]\s*|\bdo\s+|\btimeout\s+\S+\s+)(?:sleep|wait|tail\s+(?:-f|--follow))\b|"
-    r"\b(?:gh (?:run|pr) (?:view|watch|checks)|"
+    r"\b(?:gh (?:run (?:view|watch)|pr (?:view|checks))|"
     r"systemctl (?:is-active|status)|(?:gitlab|glab) ci (?:status|view))\b",
     re.I,
 )
@@ -29,7 +33,7 @@ _POLL_TOOL = re.compile(
 )
 _READ = re.compile(
     r"^(?:cat|head|tail|ls|rg|grep|find|stat|git (?:diff|status|log|show))\b|"
-    r"^(?:read|glob|grep|view_image|search)$",
+    r"^(?:read|glob|grep|view_image|search|file_search)$",
     re.I,
 )
 _EDIT = re.compile(
@@ -38,9 +42,12 @@ _EDIT = re.compile(
 _TEST_CALL = re.compile(
     r"\b(?:pytest|vitest|jest|cargo test|dotnet test|go test|npm test|ctest)\b", re.I
 )
+_TEST_COUNT = re.compile(r"\b(\d+) (?:tests? )?failed\b", re.I)
 _TRANSIENT = re.compile(
     r"rate.limit|timed out|timeout|connection (?:reset|refused)|service unavailable|\b50[234]\b", re.I
 )
+_CAPPED = re.compile(r"\n… \[\d+ more characters\]$")
+_SHELL_CHANGE = re.compile(r"[;&|<>\x60\n]|\$\(")
 
 
 @dataclass(frozen=True)
@@ -77,13 +84,11 @@ def _arguments(row) -> str:
     text = row["text"] or ""
     try:
         value = json.loads(text)
+        if isinstance(value, (dict, list)):
+            return json.dumps(value, sort_keys=True, ensure_ascii=False)
     except (ValueError, RecursionError):
-        return text
-    return (
-        json.dumps(value, sort_keys=True, ensure_ascii=False)
-        if isinstance(value, (dict, list))
-        else text
-    )
+        pass
+    return text
 
 
 def _command(tool: str, args: str) -> str:
@@ -98,46 +103,52 @@ def _command(tool: str, args: str) -> str:
     return args if tool in {"shell", "Bash", "exec_command"} else tool
 
 
-def _status(row) -> bool:
+def _errored(row) -> bool:
     text = row["text"] or ""
     return row["tool"] == "error" or bool(_TOOL.search(text) or _TEST.search(text))
 
 
-def _pair(rows: list, call_positions: list[int]) -> dict[int, int]:
-    """Use native IDs when present. Infer only an adjacent compatible result."""
-    by_id = {_native_id(rows[p]): p for p in call_positions if _native_id(rows[p])}
+def _result_ids(native: str) -> tuple[str, ...]:
+    if native.startswith("res:"):
+        return (native.removeprefix("res:"),)
+    if native.endswith((":out", ":result")):
+        return (native.rsplit(":", 1)[0],)
+    return ()
+
+
+def _pair(rows: list, archived_id=None) -> dict[int, int]:
+    """Match IDs first. A result without an ID may complete one unambiguous call."""
+    by_id: dict[str, int] = {}
+    outstanding: set[int] = set()
     pairs = {}
     for p, row in enumerate(rows):
-        if row["kind"] != "tool_result":
-            continue
-        native = _native_id(row)
-        options = [native]
-        if native.startswith("res:"):
-            options.append(native.removeprefix("res:"))
-        if native.endswith((":out", ":result")):
-            options.append(native.rsplit(":", 1)[0])
-        match = next((by_id[n] for n in options if n in by_id and by_id[n] < p), None)
-        if match is None and len(options) == 1 and p and rows[p - 1]["kind"] == "tool_call":
-            if row["tool"] in {None, "error", rows[p - 1]["tool"]}:
-                match = p - 1
-        if match is not None:
-            pairs.setdefault(match, p)
+        if row["kind"] == "tool_call":
+            outstanding.add(p)
+            identifier = archived_id(row) if archived_id else _native_id(row)
+            if identifier:
+                by_id[identifier] = p
+        elif row["kind"] == "tool_result" and outstanding:
+            identifier = archived_id(row) if archived_id else None
+            options = (identifier,) if identifier else _result_ids(_native_id(row))
+            match = next((by_id[n] for n in options if by_id.get(n) in outstanding), None)
+            if match is None and not options and len(outstanding) == 1:
+                candidate = next(iter(outstanding))
+                if row["tool"] in {None, "tool", "error", rows[candidate]["tool"]}:
+                    match = candidate
+            if match is not None:
+                pairs[match] = p
+                outstanding.remove(match)
     return pairs
 
 
-def _cause(tool: str, args: str, output: str, errors: int, scattered: bool) -> str:
-    command = _command(tool, args)
+def _cause(tool: str, command: str, output: str, errors: int, scattered: bool) -> str:
     if _APPROVAL.search(output):
         return "approval_wait"
     if errors and any(word in output.lower() for word in _PERMISSION):
         return "permission"
     if errors and any(word in output.lower() for word in _MISSING):
         return "missing_path"
-    # Poll only when the call is a wait, or status results actually show work pending.
-    if _WAIT.search(command.strip()) or (
-        _POLL_TOOL.search(tool)
-        and (_PENDING.search(output) or "wait" in tool.lower() or "sleep" in tool.lower())
-    ):
+    if _is_poll(tool, command, output):
         return "polling"
     if _TEST_CALL.search(command) or (errors and _TEST.search(output)):
         return "test"
@@ -147,147 +158,230 @@ def _cause(tool: str, args: str, output: str, errors: int, scattered: bool) -> s
         return "transient_tool"
     if errors:
         return "tool_failure"
-    if scattered:
-        return "interleaved_work"
-    if _READ.search(command.strip()):
+    if _READ.search(command):
         return "read"
-    return "other"
+    return "interleaved_work" if scattered else "other"
 
 
-def measure(rows: list, *, feedback_at: float | None = None) -> list[Repeat]:
-    """Group complete inputs in a turn and measure the consecutive retry bursts."""
+def _is_poll(tool: str, command: str, output: str) -> bool:
+    return bool(
+        _WAIT.search(command)
+        or (
+            _POLL_TOOL.search(tool)
+            and (_PENDING.search(output) or "wait" in tool.lower() or "sleep" in tool.lower())
+        )
+    )
+
+
+def _unchanged(rows, results):
+    """A stored prefix and suffix cannot establish that the full result was unchanged."""
+    return (
+        bool(results)
+        and all(0 < (rows[p]["text_len"] or 0) <= len(rows[p]["text"] or "") for p in results)
+        and len({rows[p]["text"] for p in results}) == 1
+    )
+
+
+def _test_progress(texts: list[str], failures: list[bool], *, mixed: bool) -> bool:
+    counts = [int(m.group(1)) if (m := _TEST_COUNT.search(text)) else None for text in texts]
+    if not counts:
+        return False
+    if mixed and not failures[-1] and any(failures[:-1]):
+        return True
+    observed = [n for n in counts if n is not None]
+    return (
+        len(observed) >= 2 and observed[0] > observed[-1] and all(a >= b for a, b in pairwise(observed))
+    )
+
+
+def measure(
+    rows: list, *, feedback_at: float | None = None, skipped=None, archived_id=None
+) -> list[Repeat]:
+    """Measure complete matching inputs, preserving failed retry cycles across read-only checks."""
     positions = [p for p, row in enumerate(rows) if row["kind"] == "tool_call"]
-    if len(positions) < 3:
-        return []
     by_key = defaultdict(list)
+    keys = []
     for ordinal, p in enumerate(positions):
         row = rows[p]
         text = row["text"] or ""
-        if text and (row["text_len"] or 0) <= len(text):
-            by_key[row["tool"] or "", _arguments(row)].append(ordinal)
+        incomplete = (row["text_len"] or 0) > len(text) or _CAPPED.search(text)
+        if text and not incomplete:
+            key = (row["tool"] or "", _arguments(row))
+            by_key[key].append(ordinal)
+        else:
+            key = (row["tool"] or "", "")
+            if skipped is not None:
+                skipped["capped_inputs" if incomplete else "missing_inputs"] += 1
+        keys.append(key)
     groups = [(key, ordinals) for key, ordinals in by_key.items() if len(ordinals) >= 3]
     if not groups:
         return []
-    pairs = _pair(rows, positions)
-    return [
-        repeat
-        for (tool, args), ordinals in groups
-        for repeat in _measure_group(rows, positions, pairs, ordinals, tool, args, feedback_at)
-    ]
-
-
-def _measure_group(rows, positions, pairs, ordinals, tool, args, feedback_at):
+    pairs = _pair(rows, archived_id)
+    texts = {p: diagnostic_text(rows[r]["text"] or "", rows[r]["tool"]) for p, r in pairs.items()}
+    commands = [_command(tool, args).strip() for tool, args in keys]
+    reads = [bool(_READ.search(command) and not _SHELL_CHANGE.search(command)) for command in commands]
+    # A run may check its own log between retries. Other work breaks the chain.
+    work = (
+        not read and not _is_poll(tool, command, texts.get(p, ""))
+        for p, (tool, _), command, read in zip(positions, keys, commands, reads, strict=True)
+    )
+    boundaries = list(accumulate(work, initial=0))
     found = []
-    bursts = []
-    for ordinal in ordinals:
-        if bursts and bursts[-1][-1] + 1 == ordinal:
-            bursts[-1].append(ordinal)
-        else:
-            bursts.append([ordinal])
-    runs = [burst for burst in bursts if len(burst) >= 2]
-    remainder = [burst[0] for burst in bursts if len(burst) == 1]
-    if len(remainder) >= 3:
-        runs.append(remainder)
-    if not runs:
-        runs = [ordinals]
-    for run in runs:
-        scattered = run[-1] - run[0] + 1 != len(run)
-        calls = [positions[i] for i in run]
-        results = [pairs[p] for p in calls if p in pairs]
-        errors = sum(_status(rows[p]) for p in results)
-        end = max(calls + results)
-        next_call = positions[run[-1] + 1] if run[-1] + 1 < len(positions) else len(rows)
-        tail = rows[calls[-1] + 1 : next_call]
-        final = any(r["kind"] == "output" and r["final"] for r in tail)
-        interruption = any(
-            r["kind"] == "event"
-            and (
-                r["tool"] in {"run_interrupt_request", "run_interrupt_result"}
-                or _ABORT.search(r["text"] or "")
+    for (tool, _), ordinals in groups:
+        runs = [[ordinals[0]]]
+        for a, b in pairwise(ordinals):
+            intervening_work = boundaries[b] > boundaries[a + 1]
+            if intervening_work:
+                runs.append([])
+            runs[-1].append(b)
+        separated = [run[0] for run in runs if len(run) == 1]
+        candidates = [(run, False) for run in runs if len(run) >= 2]
+        if len(separated) >= 2:
+            candidates.append((separated, True))
+        for run, mixed in candidates:
+            found.append(
+                _measure_run(
+                    rows,
+                    positions,
+                    pairs,
+                    texts,
+                    keys,
+                    reads,
+                    commands,
+                    run,
+                    tool,
+                    mixed,
+                    feedback_at,
+                )
             )
-            for r in tail
-        )
-        last_result = pairs.get(calls[-1])
-        failed = last_result is not None and _status(rows[last_result])
-        stop = rows[end]["ts"]
-        intervened = interruption or (
-            feedback_at is not None
-            and stop is not None
-            and 0 <= feedback_at - stop <= 120
-            and next_call == len(rows)
-        )
-        if interruption:
-            ending = "interrupted"
-        elif next_call < len(rows) and (failed or last_result is None):
-            ending = "different_approach"
-        elif failed:
-            ending = "failed"
-        elif last_result is not None:
-            ending = "tool_success"
-        elif final:
-            ending = "unknown"
-        elif next_call < len(rows):
-            ending = "different_approach"
-        else:
-            ending = "unrecovered"
-        output = "\n".join((rows[p]["text"] or "") for p in results)
-        cause = _cause(tool, args, output, errors, scattered)
-        unchanged = (
-            len(results) == len(calls)
-            and bool(output.strip())
-            and len({rows[p]["text"] for p in results}) == 1
-        )
-        if cause in {"polling", "approval_wait"} and not errors:
-            impact = "benign"
-        elif errors >= 2 and (not scattered or ending in {"failed", "interrupted", "unrecovered"}):
-            impact = "harmful"
-        elif not scattered and (intervened or (unchanged and cause == "read")):
-            impact = "harmful"
-        elif not errors and (scattered or ending == "tool_success" and not unchanged):
-            impact = "benign"
-        else:
-            impact = "unknown"
-        # For scattered calls, avoid charging the unrelated work between them.
-        spans = [(p, pairs.get(p, p)) for p in calls] if scattered else [(calls[0], end)]
-        seconds = (
-            sum(
-                rows[b]["ts"] - rows[a]["ts"]
-                for a, b in spans
-                if rows[a]["ts"] is not None
-                and rows[b]["ts"] is not None
-                and rows[b]["ts"] >= rows[a]["ts"]
-            )
-            if all(rows[a]["ts"] is not None and rows[b]["ts"] is not None for a, b in spans)
-            else None
-        )
-        # Count archived model-generated text, excluding tool outputs and user prompts.
-        chars = sum(
-            max(r["text_len"] or 0, len(r["text"] or ""))
-            for a, b in spans
-            for p, r in enumerate(rows[a : b + 1], a)
-            if r["kind"] in {"thinking", "output"} or p in calls
-        )
-        found.append(
-            Repeat(
-                rows[calls[0]]["seq"],
-                rows[end]["seq"],
-                len(calls),
-                errors,
-                len(results),
-                seconds,
-                math.ceil(chars / 4),
-                ending,
-                impact,
-                cause,
-                intervened,
-            )
-        )
     return found
 
 
-def coverage(groups) -> dict:
-    """Report every measured repeat, including a measured zero."""
-    repeats = [r for group in groups for r in group]
+def _measure_run(rows, positions, pairs, texts, keys, reads, commands, run, tool, mixed, feedback_at):
+    calls = [positions[i] for i in run]
+    observed = [p for p in calls if p in pairs]
+    results = [pairs[p] for p in observed]
+    failures = [_errored(rows[p]) for p in results]
+    errors = sum(failures)
+    outputs = [texts[p] for p in observed]
+    end = max(calls + results)
+    after = bisect_right(positions, end)
+    next_call = positions[after] if after < len(positions) else len(rows)
+    tail = rows[calls[-1] + 1 : next_call]
+    interruption = any(
+        r["kind"] == "event"
+        and (
+            r["tool"] in {"run_interrupt_request", "run_interrupt_result"}
+            or _ABORT.search(r["text"] or "")
+        )
+        for r in tail
+    )
+    stop = rows[end]["ts"]
+    intervention = interruption or (
+        feedback_at is not None
+        and stop is not None
+        and 0 <= feedback_at - stop <= 120
+        and next_call == len(rows)
+    )
+    scattered = run[-1] - run[0] + 1 != len(run)
+    cause = _cause(tool, commands[run[0]], "\n".join(outputs), errors, scattered)
+    # Recognized pending states can have nonzero exits. A different error still counts.
+    wait = cause in {"polling", "approval_wait"} and all(
+        not failed or _PENDING.search(output) or _APPROVAL.search(output)
+        for failed, output in zip(failures, outputs, strict=True)
+    )
+    last_result = pairs.get(calls[-1])
+    last_failed = last_result is not None and _errored(rows[last_result])
+    last_pending = last_failed and wait
+    if interruption:
+        ending = "interrupted"
+    elif next_call < len(rows) and (last_failed or last_result is None):
+        ending = "different_approach"
+    elif last_pending:
+        ending = "unrecovered"
+    elif last_failed:
+        ending = "failed"
+    elif last_result is not None:
+        ending = "tool_success"
+    elif any(r["kind"] == "output" and r["final"] for r in tail):
+        ending = "unknown"
+    else:
+        ending = "unrecovered"
+
+    # Separate cycles with unrelated work between them. An uninterrupted retry cycle uses its
+    # full elapsed span, even when a host only timestamps completed tool records.
+    spans = [(p, pairs[p]) for p in observed] if mixed else [(calls[0], end)]
+    deltas = [
+        rows[b]["ts"] - rows[a]["ts"]
+        for a, b in spans
+        if rows[a]["ts"] is not None and rows[b]["ts"] is not None and rows[b]["ts"] > rows[a]["ts"]
+    ]
+    seconds = sum(deltas) if deltas else None
+    if mixed:
+        chars = sum(rows[p]["text_len"] or len(rows[p]["text"] or "") for p in calls)
+    else:
+        chars = sum(
+            r["text_len"] or len(r["text"] or "")
+            for r in rows[calls[0] : end + 1]
+            if r["kind"] in {"thinking", "output", "tool_call"}
+        )
+    tokens = math.ceil(chars / 4)
+
+    if intervention and (not mixed or ending == "interrupted"):
+        impact = "harmful"
+    elif wait and len(results) == len(calls):
+        impact = "benign"
+    elif cause == "test" and _test_progress(outputs, failures, mixed=mixed):
+        impact = "benign"
+    elif not mixed and errors >= 2:
+        impact = "harmful"
+    elif (
+        not mixed
+        and cause == "read"
+        and len(results) == len(calls)
+        and _unchanged(rows, results)
+        and (not scattered or _stable_read_cycle(rows, positions, pairs, keys, reads, run))
+    ):
+        impact = "harmful"
+    elif not errors and len(results) == len(calls) and not _unchanged(rows, results):
+        impact = "benign"
+    else:
+        impact = "unknown"
+    return Repeat(
+        rows[calls[0]]["seq"],
+        rows[end]["seq"],
+        len(calls),
+        errors,
+        len(results),
+        seconds,
+        tokens,
+        ending,
+        impact,
+        cause,
+        intervention,
+    )
+
+
+def _stable_read_cycle(rows, positions, pairs, keys, reads, run):
+    by_key = defaultdict(list)
+    for i in range(run[0], run[-1] + 1):
+        if not reads[i] or positions[i] not in pairs:
+            return False
+        by_key[keys[i]].append(pairs[positions[i]])
+    return all(len(results) >= 2 and _unchanged(rows, results) for results in by_key.values())
+
+
+def coverage(locations, skipped) -> dict:
+    """Report every run and a bounded list of review locations without excerpts."""
+    repeats = [r for _, _, r in locations]
+    examples = []
+    for impact in ("harmful", "unknown"):
+        ranked = sorted(
+            (entry for entry in locations if entry[2].impact == impact),
+            key=lambda e: (e[2].priority, e[2].seconds or 0, e[2].estimated_output_tokens),
+            reverse=True,
+        )[:8]
+        examples.extend({"session_id": sid, "prompt_seq": seq, **asdict(r)} for sid, seq, r in ranked)
     return {
         "runs": len(repeats),
         "by_impact": dict(Counter(r.impact for r in repeats)),
@@ -298,4 +392,7 @@ def coverage(groups) -> dict:
         "estimated_output_tokens": sum(r.estimated_output_tokens for r in repeats),
         "runs_with_errors": sum(bool(r.errors) for r in repeats),
         "runs_with_intervention": sum(r.intervention for r in repeats),
+        "calls_without_matched_result": sum(r.calls - r.results for r in repeats),
+        "skipped_inputs": dict(skipped),
+        "review_locations": examples,
     }

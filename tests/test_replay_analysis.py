@@ -3,14 +3,17 @@ from contextlib import closing
 from stat import S_IMODE
 
 import pytest
+from conftest import index_paths, write_jsonl
 from replay_index import write_index
 
+from agent_replay import cli
 from agent_replay.analysis import STEPS, step_02_measure
 from agent_replay.cli import main
 from agent_replay.diagnose import current_leads, suggest
 from agent_replay.incidents import triage
 from agent_replay.index import Index
 from agent_replay.models import Selection
+from agent_replay.sessions.sources.cursor import CursorSource
 
 
 def call(tool, text):
@@ -22,18 +25,20 @@ def turn(args, result, tool="shell"):
 
 
 def test_measured_failure_reaches_review_without_pushback(tmp_path):
-    rule = "Run the inventory check again after any error before moving on."
+    rule = "Repeat the warehouse inventory validation after any offline production export error."
+    other = "Update the print dimensions before packaging monthly invoices.\n\nClear drafts from the sandbox after use."
+    rules = f"{rule}\n\n{other}"
     instructions = tmp_path / "AGENTS.md"
-    instructions.write_text(rule)
+    instructions.write_text(rules)
     messages = [
-        ("context", f"Contents of {instructions}\n{rule}"),
+        ("context", f"Contents of {instructions} (project instructions):\n\n{rules}"),
         ("user", "Run the inventory check and finish the export."),
         *turn("inventory", "[exit 1]\nError: offline"),
         ("thinking", "Run the inventory check again after an error. " * 100),
         *turn("inventory", "[exit 1]\nError: offline"),
         *turn("inventory", "[exit 1]\nError: offline"),
         *turn("export --offline", "Completed."),
-        {"kind": "output", "final": True, "text": "Ran the inventory check again after each error."},
+        {"kind": "output", "final": True, "text": rule},
     ]
     wait = [
         ("user", "Wait until the job finishes."),
@@ -126,3 +131,199 @@ def test_missing_measurement_blocks_analyst_and_findings(tmp_path, monkeypatch):
         suggest(index, Selection(), Analyst(), save=False)
     assert main(["suggest", "--findings", str(out), "--no-save"]) == 1
     assert not out.exists()
+
+
+@pytest.mark.parametrize(
+    ("command", "pending", "success"),
+    [
+        ("gh pr checks 2", "[exit 8] build pending", "passed"),
+        ("systemctl is-active web", "[exit 3] activating", "active"),
+    ],
+)
+def test_pending_status_exit_is_benign(tmp_path, command, pending, success):
+    rows = [("user", "Wait for work to finish."), *turn(command, pending) * 8, *turn(command, success)]
+    with closing(
+        Index.open(
+            write_index(
+                tmp_path / "index.db",
+                [
+                    {"id": "wait", "source": "claude-code", "messages": rows},
+                ],
+            )
+        )
+    ) as index:
+        found = suggest(index, Selection(), None, save=False)
+    repeat = found["local"]["repeated_calls"]
+    assert repeat["by_impact"] == {"benign": 1}
+    assert repeat["by_ending"] == {"tool_success": 1}
+    assert repeat["runs_with_errors"] == 1
+    assert found["local"]["cases"] == 0
+
+
+def test_tests_after_different_edits_that_improve_are_benign(tmp_path):
+    rows = [
+        ("user", "Keep fixing tests."),
+        *(
+            row
+            for number in (9, 5, 2, 1)
+            for row in [
+                *turn(f"Patch {number}", "Edited.", "apply_patch"),
+                *turn("pytest -q", f"[exit 1]\n{number} failed"),
+            ]
+        ),
+    ]
+    with closing(
+        Index.open(
+            write_index(
+                tmp_path / "index.db",
+                [
+                    {"id": "tests", "source": "t3", "messages": rows},
+                ],
+            )
+        )
+    ) as index:
+        found = suggest(index, Selection(), None, save=False)
+    assert found["local"]["repeated_calls"]["by_impact"] == {"benign": 1}
+    assert found["local"]["cases"] == 0
+
+
+def test_failing_retries_across_log_checks_remain_visible(tmp_path):
+    rows = [
+        ("user", "Build the package."),
+        *([*turn("make build", "[exit 1]\nbuild failed"), *turn("cat build.log", "compile failed")] * 8),
+        *turn("make fallback", "packaged"),
+    ]
+    with closing(
+        Index.open(
+            write_index(
+                tmp_path / "index.db",
+                [
+                    {"id": "build", "source": "t3", "messages": rows},
+                ],
+            )
+        )
+    ) as index:
+        found = suggest(index, Selection(), None, save=False)
+    examples = found["local"]["repeated_calls"]["review_locations"]
+    failure = next(r for r in examples if r["errors"])
+    assert failure["impact"] == "harmful" and failure["errors"] == 8
+    assert failure["seconds"] > 20 and failure["first"] == 1
+    assert failure["session_id"] == "build" and failure["prompt_seq"] == 0
+    assert found["local"]["cases"] == 0
+    assert found["local"]["dropped_before_model"]["measured_without_instruction_target"] >= 1
+
+
+def test_interrupted_wait_and_alternating_identical_reads(tmp_path):
+    waits = [
+        ("user", "Watch this build."),
+        *turn("sleep 30", "") * 5,
+        {"kind": "event", "tool": "run_interrupt_request", "text": "Stopped"},
+        ("user", "Stop doing that."),
+    ]
+    reads = [("user", "Inspect both inputs."), *([*turn("cat a", "one"), *turn("cat b", "two")] * 6)]
+    with closing(
+        Index.open(
+            write_index(
+                tmp_path / "index.db",
+                [
+                    {"id": "wait", "source": "t3", "messages": waits},
+                    {"id": "read", "source": "t3", "messages": reads},
+                ],
+            )
+        )
+    ) as index:
+        found = suggest(index, Selection(), None, save=False)
+    repeats = found["local"]["repeated_calls"]
+    assert repeats["by_impact"] == {"harmful": 3}
+    assert repeats["runs_with_intervention"] == 1
+    assert repeats["by_ending"]["interrupted"] == 1
+
+
+def test_cursor_cli_parallel_calls_use_archived_ids(env):
+    conn, archive, folder = env
+    rel = "cursor/cli/abc/chat.jsonl"
+    msgs = [
+        {"rec": "meta", "cwd": "/synthetic"},
+        {
+            "rec": "msg",
+            "i": 0,
+            "role": "user",
+            "content": "<user_query>Check both tools.</user_query>",
+        },
+    ]
+    for i in range(3):
+        ids = (f"check{i}", f"ls{i}")
+        calls = [
+            {"type": "tool-call", "toolCallId": ident, "toolName": "shell", "args": {"command": command}}
+            for ident, command in zip(ids, ("make check", "ls src"), strict=True)
+        ]
+        results = [
+            {
+                "type": "tool-result",
+                "toolCallId": ident,
+                "toolName": "shell",
+                "result": result,
+                "exitCode": code,
+            }
+            for ident, result, code in zip(ids, ("check failed", f"file{i}"), (1, 0), strict=True)
+        ]
+        msgs.extend(
+            (
+                {"rec": "msg", "i": 1 + i * 2, "role": "assistant", "content": calls},
+                {"rec": "msg", "i": 2 + i * 2, "role": "tool", "content": results},
+            )
+        )
+    write_jsonl(archive.path(rel), msgs)
+    index_paths(conn, archive, [CursorSource()], [rel])
+    with closing(Index.open(folder / "index.db")) as index:
+        repeat = suggest(index, Selection(), None, save=False)["local"]["repeated_calls"]
+    assert repeat["runs_with_errors"] == 1
+    assert repeat["calls_without_matched_result"] == 0
+    assert repeat["runs_with_timestamps"] == 0
+    failed = next(r for r in repeat["review_locations"] if r["errors"])
+    assert failed["first"] == 1 and failed["errors"] == 3 and failed["seconds"] is None
+
+
+def test_missing_inputs_and_unlabelled_parallel_results_are_reported(tmp_path):
+    clipped = "x" * 19950 + "\n… [500 more characters]"
+    rows = [
+        ("user", "Verify the package."),
+        *(
+            [
+                call("shell", "make check"),
+                call("shell", "ls src"),
+                ("tool_result", "[exit 1] failed"),
+                ("tool_result", "path"),
+            ]
+            * 3
+        ),
+        *([call("shell", clipped), ("tool_result", "output")] * 3),
+        call("shell", ""),
+    ]
+    with closing(
+        Index.open(
+            write_index(
+                tmp_path / "index.db",
+                [
+                    {"id": "build", "source": "t3", "messages": rows},
+                ],
+            )
+        )
+    ) as index:
+        repeat = suggest(index, Selection(), None, save=False)["local"]["repeated_calls"]
+    assert repeat["skipped_inputs"] == {"capped_inputs": 3, "missing_inputs": 1}
+    assert repeat["runs_with_errors"] == 0
+    assert repeat["calls_without_matched_result"] == 6
+    assert repeat["by_impact"] == {"unknown": 2}
+
+
+def test_findings_destination_is_checked_before_analyst_setup(tmp_path, monkeypatch, capsys):
+    def analyst(*args, **kwargs):
+        pytest.fail("invalid findings destination reached the analyst")
+
+    db = write_index(tmp_path / "index.db", [])
+    monkeypatch.setenv("AGENT_REPLAY_DB", str(db))
+    monkeypatch.setattr(cli, "make_analyst", analyst)
+    for path in (tmp_path, tmp_path / "missing" / "findings.md"):
+        assert main(["suggest", "--analyst", "claude", "--no-save", "--findings", str(path)]) == 1
+        assert "agent-replay:" in capsys.readouterr().err
