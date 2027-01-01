@@ -13,6 +13,7 @@ from agent_replay.diagnose import current_leads, suggest
 from agent_replay.incidents import triage
 from agent_replay.index import Index
 from agent_replay.models import Selection
+from agent_replay.sessions.sources.codex import CodexSource
 from agent_replay.sessions.sources.cursor import CursorSource
 
 
@@ -137,8 +138,13 @@ def test_missing_measurement_blocks_analyst_and_findings(tmp_path, monkeypatch):
     ("command", "pending", "success"),
     [
         ("gh pr checks 2", "[exit 8] build pending", "passed"),
+        ("gh -R synthetic/project pr checks 2", "[exit 8] build pending", "passed"),
+        ("gh pr --repo=synthetic/project checks 2", "[exit 8] build pending", "passed"),
+        ("GH_PAGER=cat gh pr checks 2", "[exit 8] build pending", "passed"),
         ("sleep 1; gh pr checks 2", "[exit 8] build pending", "passed"),
         ("systemctl is-active web", "[exit 3] activating", "active"),
+        ("systemctl --user is-active web", "[exit 3] activating", "active"),
+        ("sudo systemctl is-active web", "[exit 3] activating", "active"),
         ("timeout 15 systemctl is-active web", "[exit 3] activating", "active"),
     ],
 )
@@ -490,11 +496,14 @@ def test_successful_wait_or_thread_read_with_historical_errors(tmp_path, tool, a
     [
         ("tail -20 build.log 2>&1", "harmful"),
         ("cat build.log 2>/dev/null", "harmful"),
+        ("cat build.log &>/dev/null", "harmful"),
         ("cd /repo && cat build.log", "harmful"),
+        ("git -C /repo status", "harmful"),
         ("cat build.log | wc -l", "harmful"),
         ("grep error build.log | sort | uniq -c", "harmful"),
         ("sort -o sorted.log build.log", "unknown"),
         ("sort -ro sorted.log build.log", "unknown"),
+        ("sort --outp=sorted.log build.log", "unknown"),
         ("uniq build.log filtered.log", "unknown"),
         ("cat build.log 2>error.log", "unknown"),
         ("cat build.log | xargs touch", "unknown"),
@@ -511,3 +520,129 @@ def test_safe_read_forms_keep_repeated_build_failures_visible(tmp_path, log_chec
         repeat = suggest(index, Selection(), None, save=False)["local"]["repeated_calls"]
     failure = next(r for r in repeat["review_locations"] if r["errors"] == 8)
     assert failure["impact"] == expected
+
+
+@pytest.mark.parametrize("header", ["unified", "legacy"])
+@pytest.mark.parametrize(
+    ("tool", "args", "exit_code", "body", "expected", "ending", "errors"),
+    [
+        (
+            "exec_command",
+            {"cmd": "systemctl status widget"},
+            3,
+            "Active: failed",
+            "harmful",
+            "failed",
+            8,
+        ),
+        (
+            "exec_command",
+            {"cmd": "gh run watch 3 --exit-status"},
+            1,
+            "Run check ended with failure",
+            "harmful",
+            "failed",
+            8,
+        ),
+        ("exec_command", {"cmd": "cat missing.txt"}, 1, "No such file", "harmful", "failed", 8),
+        (
+            "exec_command",
+            {"cmd": "gh pr checks 2 --json bucket"},
+            0,
+            '[{"bucket":"fail"}]',
+            "harmful",
+            "failed",
+            8,
+        ),
+        (
+            "exec_command",
+            {"cmd": "tail server.log"},
+            0,
+            "old log unchanged",
+            "harmful",
+            "tool_success",
+            0,
+        ),
+        (
+            "exec_command",
+            {"cmd": "cat log.txt"},
+            0,
+            "Exit code: 2\nWall time: 5.0 seconds\nOutput:\nold failure {i}",
+            "benign",
+            "tool_success",
+            0,
+        ),
+        (
+            "write_stdin",
+            {"chars": "", "session_id": 123},
+            1,
+            "Connection refused",
+            "harmful",
+            "failed",
+            8,
+        ),
+    ],
+)
+def test_codex_import_separates_exec_headers_from_stdout(
+    env, header, tool, args, exit_code, body, expected, ending, errors
+):
+    conn, archive, folder = env
+    tid = "aaaa0000-0000-7000-8000-000000000007"
+    rel = f"codex/sessions/2026/10/01/rollout-2026-10-01T10-00-00-{tid}.jsonl"
+    prompt = {
+        "type": "message",
+        "role": "user",
+        "content": [{"type": "input_text", "text": "Check the widget."}],
+    }
+    items = [prompt]
+    for i in range(8):
+        native = f"call{i}"
+        if header == "unified":
+            prefix = (
+                f"Chunk ID: {i:06x}\nWall time: 0.0{i} seconds\n"
+                f"Process exited with code {exit_code}\nOriginal token count: 5\nOutput:\n"
+            )
+        else:
+            prefix = f"Exit code: {exit_code}\nWall time: 0.{i} seconds\nOutput:\n"
+        items.extend(
+            (
+                {
+                    "type": "function_call",
+                    "call_id": native,
+                    "name": tool,
+                    "arguments": json.dumps(args),
+                },
+                {
+                    "type": "function_call_output",
+                    "call_id": native,
+                    "output": prefix + body.replace("{i}", str(i)),
+                },
+            )
+        )
+    rows = [{"type": "session_meta", "payload": {"id": tid}}]
+    rows.extend({"type": "response_item", "payload": item} for item in items)
+    write_jsonl(archive.path(rel), rows)
+    index_paths(conn, archive, [CodexSource()], [rel])
+    with closing(Index.open(folder / "index.db")) as index:
+        repeat = suggest(index, Selection(), None, save=False)["local"]["repeated_calls"]
+    assert repeat["by_impact"] == {expected: 1}
+    assert repeat["by_ending"] == {ending: 1}
+    assert repeat["runs_with_errors"] == bool(errors)
+    if expected == "harmful":
+        assert repeat["review_locations"][0]["errors"] == errors
+
+
+def test_running_exec_poll_has_no_terminal_result(tmp_path):
+    args = '{"session_id":123,"chars":""}'
+    messages = [("user", "Wait for the command.")]
+    for i in range(5):
+        text = (
+            f"Chunk ID: {i:06x}\nWall time: 0.1 seconds\nProcess running with session ID 123\nOutput:\n"
+        )
+        messages.extend(turn(args, text, "write_stdin"))
+    db = write_index(tmp_path / "index.db", [{"id": "wait", "source": "codex", "messages": messages}])
+    with closing(Index.open(db)) as index:
+        repeat = suggest(index, Selection(), None, save=False)["local"]["repeated_calls"]
+    assert repeat["by_impact"] == {"unknown": 1}
+    assert repeat["by_ending"] == {"unrecovered": 1}
+    assert repeat["runs_with_errors"] == 0

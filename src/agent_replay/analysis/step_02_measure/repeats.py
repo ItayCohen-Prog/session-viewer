@@ -11,8 +11,8 @@ from dataclasses import asdict, dataclass
 from itertools import accumulate, pairwise
 
 from ...commands import simple_commands
-from ...index import _FAILURE_PREFIX, diagnostic_text
-from ...mining import _ABORT, _MISSING, _PERMISSION, _TEST, _TOOL
+from ...mining import _ABORT, _MISSING, _PERMISSION, _TEST
+from .execution import Result, result
 
 _APPROVAL = re.compile(
     r"approval (?:is )?(?:needed|required|pending)|awaiting (?:approval|permission)", re.I
@@ -43,7 +43,7 @@ _POLL_TOOL = re.compile(
     re.I,
 )
 _READ = re.compile(
-    r"^(?:cat|head|tail|ls|rg|grep|find|stat|wc|git (?:diff|status|log|show))\b|"
+    r"^(?:cat|head|tail|ls|rg|grep|find|stat|wc|cut|jq|pwd|echo|git (?:diff|status|log|show))\b|"
     r"^(?:read|glob|grep|view_image|search|file_search)$",
     re.I,
 )
@@ -58,8 +58,13 @@ _TRANSIENT = re.compile(
     r"rate.limit|timed out|timeout|connection (?:reset|refused)|service unavailable|\b50[234]\b", re.I
 )
 _CAPPED = re.compile(r"\n… \[\d+ more characters\]$")
-_SHELL_SEQUENCE = re.compile(r"[;|&<>\x60\n]|\$\(|^(?:timeout|watch|command)\s")
-_GH_CHECKS = re.compile(r"^gh pr checks(?:\s|$)", re.I)
+_GH_STATUS = re.compile(r"^gh (?:pr checks|run (?:view|watch))(?:\s|$)", re.I)
+_GH_SUMMARY = re.compile(
+    r"^Some checks were (?:not successful|cancelled)|^Some checks are still pending|^All checks were successful",
+    re.M,
+)
+_GH_REPO = re.compile(r"^(?:-R\S*|--repo(?:=\S+)?)$")
+_ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 _GH_TALLY = re.compile(r"\b([1-9]\d*) (cancelled|canceled|failing|successful|pending)\b", re.I)
 _GH_BUCKETS = {
     "fail": "failed",
@@ -148,13 +153,19 @@ class CallMode:
     read: bool = False
     poll: bool = False
     test: bool = False
-    pr_checks: bool = False
+    github_status: bool = False
+    structured_query: bool = False
 
 
 def _read_command(part: str) -> bool:
     program, _, args = part.partition(" ")
     if program == "sort":
-        return not (_READ_WRITE_FLAGS.search(part) or re.search(r"(?:^|\s)-[A-Za-z]*o", args))
+        writes = any(
+            "output".startswith(phrase) or "compress-program".startswith(phrase)
+            for word in args.split()
+            if word.startswith("--") and (phrase := word[2:].partition("=")[0])
+        )
+        return not (writes or _READ_WRITE_FLAGS.search(part) or re.search(r"(?:^|\s)-[A-Za-z]*o", args))
     if program == "uniq":
         # A second positional file is output. Only accept options that take no value.
         options, separator, paths = args.partition("-- ")
@@ -171,12 +182,50 @@ def _read_command(part: str) -> bool:
     return bool((_READ.search(part) or _PRINT_LINES.search(part)) and not _READ_WRITE_FLAGS.search(part))
 
 
+def _operation(part: str) -> str:
+    """Remove recognized location/scope options before matching the command's action."""
+    program, *args = part.split()
+    if program == "gh":
+        path = []
+        cursor = 0
+        while cursor < len(args) and len(path) < 2:
+            word = args[cursor]
+            cursor += 1
+            if _GH_REPO.fullmatch(word):
+                cursor += word in {"-R", "--repo"}
+            else:
+                path.append(word)
+        args = path + args[cursor:]
+    elif program == "systemctl":
+        index = 0
+        while index < len(args) and args[index].startswith("-"):
+            index += 1
+            if args[index - 1] in {
+                "-H",
+                "--host",
+                "-M",
+                "--machine",
+                "-t",
+                "--type",
+                "--state",
+                "-p",
+                "--property",
+            }:
+                index += 1
+        args = args[index:]
+    elif program == "git":
+        while args and args[0] == "-C":
+            args = args[2:]
+    return " ".join((program, *args))
+
+
 def _mode(tool: str, args: str) -> CallMode:
     command = _command(tool, args).strip()
-    parts = (
-        simple_commands(command, observational=True) if _SHELL_SEQUENCE.search(command) else [command]
-    )
-    operations = [part for part in parts if part.partition(" ")[0] != "cd"]
+    operations = [
+        _operation(part)
+        for part in simple_commands(command, observational=True)
+        if part.strip() and part.partition(" ")[0] != "cd"
+    ]
     readers = [_read_command(part) for part in operations]
     waits = [bool(_WAIT.search(part)) for part in operations]
     read = bool(readers) and all(readers)
@@ -189,33 +238,35 @@ def _mode(tool: str, args: str) -> CallMode:
         polls = re.search(r'"chars":\s*""', args)
     poll = shell_poll or bool(polls)
     test = not read and bool(_TEST_CALL.search(command))
-    return CallMode(read, poll, test, shell_poll and any(_GH_CHECKS.search(p) for p in operations))
+    github = [part for part in operations if shell_poll and _GH_STATUS.search(part)]
+    structured = any(re.search(r"(?:^|\s)--(?:json|jq)(?:[=\s]|$)", part) for part in github)
+    return CallMode(read, poll, test, bool(github), structured)
 
 
-def _errored(row, mode: CallMode) -> bool:
-    text = row["text"] or ""
-    if mode.read or mode.poll:
-        # Stdout from a successful read can contain a log or test run from any time.
-        return row["tool"] == "error" or bool(_FAILURE_PREFIX.match(text))
-    return row["tool"] == "error" or bool(_TOOL.search(text) or _TEST.search(text))
-
-
-def _gh_check_state(text: str) -> str | None:
-    """Prefer the machine-readable bucket and tabular status column to arbitrary check names."""
-    if text.lstrip().startswith("["):
-        try:
-            report = json.loads(text)
-        except (ValueError, RecursionError):
-            report = None
-        statuses = (
-            [item.get("bucket") or item.get("state") for item in report if isinstance(item, dict)]
-            if isinstance(report, list)
-            else []
-        )
-    else:
+def _github_check_state(text: str) -> str | None:
+    """Use the final summary, status column or structured state instead of check names and log text."""
+    text = _ANSI.sub("", text).strip()
+    if summaries := list(_GH_SUMMARY.finditer(text)):
+        text = text[summaries[-1].start() :]
+    try:
+        report = json.loads(text) if text.startswith(("[", "{", '"')) else None
+    except (ValueError, RecursionError):
+        report = None
+    if isinstance(report, dict):
+        state = report.get("status")
+        statuses = [report.get("conclusion") if state == "completed" else state]
+    elif isinstance(report, list):
         statuses = [
-            columns[1].strip() for line in text.splitlines() if len(columns := line.split("\t")) >= 3
+            item.get("bucket") or item.get("state") if isinstance(item, dict) else item
+            for item in report
         ]
+    elif isinstance(report, str):
+        statuses = [report]
+    else:
+        lines = text.splitlines()
+        statuses = [columns[1].strip() for line in lines if len(columns := line.split("\t")) >= 3]
+        if lines and all(line.lower() in _GH_BUCKETS for line in lines):
+            statuses = lines
     states = {_GH_BUCKETS.get(value.lower()) for value in statuses if isinstance(value, str)}
     if not states:
         tally = {
@@ -233,17 +284,20 @@ def _gh_check_state(text: str) -> str | None:
     return "success" if states == {"success"} else None
 
 
-def _wait_state(output: str, mode: CallMode, failed: bool) -> tuple[bool, bool]:
-    text = _FAILURE_PREFIX.sub("", output)
-    if mode.pr_checks and (state := _gh_check_state(text)):
-        return state == "pending", state == "failed"
+def _wait_state(observation: Result, mode: CallMode, failed: bool) -> str:
+    if mode.github_status and (state := _github_check_state(observation.body)):
+        return state
+    if observation.running:
+        return "pending"
     if not failed:
         # Successful log commands can print historical failures and pending states.
-        return False, False
-    state = _NEGATED_STATE.sub("", text)
-    terminal = output.lower().startswith(("[cancelled]", "[canceled]")) or bool(_TERMINAL.search(state))
-    pending = not terminal and bool(_PENDING.search(state) or _APPROVAL.search(state))
-    return pending, terminal
+        return "unknown" if mode.structured_query else "success"
+    state = _NEGATED_STATE.sub("", observation.body)
+    if observation.cancelled or _TERMINAL.search(state):
+        return "failed"
+    if _PENDING.search(state) or _APPROVAL.search(state):
+        return "pending"
+    return "unknown"
 
 
 def _result_ids(native: str) -> tuple[str, ...]:
@@ -301,12 +355,12 @@ def _cause(tool: str, mode: CallMode, output: str, errors: int, scattered: bool)
     return "interleaved_work" if scattered else "other"
 
 
-def _unchanged(rows, results):
+def _unchanged(results: list[Result]) -> bool:
     """A stored prefix and suffix cannot establish that the full result was unchanged."""
     return (
         bool(results)
-        and all(0 < (rows[p]["text_len"] or 0) <= len(rows[p]["text"] or "") for p in results)
-        and len({rows[p]["text"] for p in results}) == 1
+        and all(r.complete and r.body.strip() for r in results)
+        and len({r.body for r in results}) == 1
     )
 
 
@@ -345,7 +399,7 @@ def measure(
     if not groups:
         return []
     pairs = _pair(rows, archived_id)
-    texts = {p: diagnostic_text(rows[r]["text"] or "", rows[r]["tool"]) for p, r in pairs.items()}
+    evidence = {p: result(rows[r], rows[p]["tool"]) for p, r in pairs.items()}
     profiles = {key: _mode(*key) for key in set(keys)}
     modes = [profiles[key] for key in keys]
     reads = [mode.read for mode in modes]
@@ -370,7 +424,7 @@ def measure(
                     rows,
                     positions,
                     pairs,
-                    texts,
+                    evidence,
                     keys,
                     reads,
                     modes[run[0]],
@@ -383,20 +437,21 @@ def measure(
     return found
 
 
-def _measure_run(rows, positions, pairs, texts, keys, reads, mode, run, tool, mixed, feedback_at):
+def _measure_run(rows, positions, pairs, evidence, keys, reads, mode, run, tool, mixed, feedback_at):
     calls = [positions[i] for i in run]
     observed = [p for p in calls if p in pairs]
     results = [pairs[p] for p in observed]
-    failures = [_errored(rows[p], mode) for p in results]
-    outputs = [texts[p] for p in observed]
+    observations = [evidence[p] for p in observed]
+    failures = [r.errored(observational=mode.read or mode.poll) for r in observations]
+    outputs = [r.body for r in observations]
     states = (
-        [_wait_state(output, mode, failed) for failed, output in zip(failures, outputs, strict=True)]
+        [_wait_state(r, mode, failed) for failed, r in zip(failures, observations, strict=True)]
         if mode.poll
         else []
     )
-    effective_errors = sum(terminal for _, terminal in states) if mode.poll else sum(failures)
+    effective_errors = states.count("failed") if mode.poll else sum(failures)
     errors = (
-        sum(failed or terminal for failed, (_, terminal) in zip(failures, states, strict=True))
+        sum(failed or state == "failed" for failed, state in zip(failures, states, strict=True))
         if mode.poll
         else effective_errors
     )
@@ -421,13 +476,11 @@ def _measure_run(rows, positions, pairs, texts, keys, reads, mode, run, tool, mi
     )
     scattered = run[-1] - run[0] + 1 != len(run)
     cause = _cause(tool, mode, "\n".join(outputs), errors, scattered)
-    wait = mode.poll and all(
-        not terminal and (not failed or pending)
-        for failed, (pending, terminal) in zip(failures, states, strict=True)
-    )
+    wait = mode.poll and all(state in {"pending", "success"} for state in states)
     last_result = pairs.get(calls[-1])
-    last_failed = last_result is not None and (failures[-1] or bool(states and states[-1][1]))
-    last_pending = last_result is not None and bool(states) and states[-1][0]
+    last_state = states[-1] if last_result is not None and states else None
+    last_failed = last_result is not None and (failures[-1] or last_state == "failed")
+    last_pending = last_result is not None and (observations[-1].running or last_state == "pending")
     if interruption:
         ending = "interrupted"
     elif next_call < len(rows) and (last_failed or last_pending or last_result is None):
@@ -437,7 +490,7 @@ def _measure_run(rows, positions, pairs, texts, keys, reads, mode, run, tool, mi
     elif last_failed:
         ending = "failed"
     elif last_result is not None:
-        ending = "tool_success"
+        ending = "unknown" if last_state == "unknown" else "tool_success"
     elif any(r["kind"] == "output" and r["final"] for r in tail):
         ending = "unknown"
     else:
@@ -474,11 +527,11 @@ def _measure_run(rows, positions, pairs, texts, keys, reads, mode, run, tool, mi
         not mixed
         and cause == "read"
         and len(results) == len(calls)
-        and _unchanged(rows, results)
-        and (not scattered or _stable_read_cycle(rows, positions, pairs, keys, reads, run))
+        and _unchanged(observations)
+        and (not scattered or _stable_read_cycle(positions, evidence, keys, reads, run))
     ):
         impact = "harmful"
-    elif not mode.poll and not errors and len(results) == len(calls) and not _unchanged(rows, results):
+    elif not mode.poll and not errors and len(results) == len(calls) and not _unchanged(observations):
         impact = "benign"
     else:
         impact = "unknown"
@@ -497,13 +550,13 @@ def _measure_run(rows, positions, pairs, texts, keys, reads, mode, run, tool, mi
     )
 
 
-def _stable_read_cycle(rows, positions, pairs, keys, reads, run):
+def _stable_read_cycle(positions, evidence, keys, reads, run):
     by_key = defaultdict(list)
     for i in range(run[0], run[-1] + 1):
-        if not reads[i] or positions[i] not in pairs:
+        if not reads[i] or positions[i] not in evidence:
             return False
-        by_key[keys[i]].append(pairs[positions[i]])
-    return all(len(results) >= 2 and _unchanged(rows, results) for results in by_key.values())
+        by_key[keys[i]].append(evidence[positions[i]])
+    return all(len(results) >= 2 and _unchanged(results) for results in by_key.values())
 
 
 def coverage(locations, skipped) -> dict:

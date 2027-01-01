@@ -40,7 +40,9 @@ _RUNNER = re.compile(
     r"(?:(?:uv|poetry|pipenv|pdm|hatch|rye) run|npx|bunx|(?:npm|pnpm|yarn|bundle|mise) exec|direnv exec \S+|op run)(?: -\S+)*(?= [^-])"
 )
 _OPAQUE = {"raw_string", "ansi_c_string", "comment", "heredoc_start", "heredoc_end"}
-_PASSIVE_REDIRECT = re.compile(r"""\d*(?:(?:>&|<&)\s*(?:\d+|-)|(?:>>?|<)\s*['"]?/dev/null['"]?)""")
+_PASSIVE_REDIRECT = re.compile(
+    r"""(?:\d*(?:>&|<&)\s*(?:\d+|-)|(?:\d*(?:>>?|<)|&>>?)\s*['"]?/dev/null['"]?)"""
+)
 
 
 def _text(node: Node) -> str:
