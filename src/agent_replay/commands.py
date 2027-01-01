@@ -40,6 +40,9 @@ _RUNNER = re.compile(
     r"(?:(?:uv|poetry|pipenv|pdm|hatch|rye) run|npx|bunx|(?:npm|pnpm|yarn|bundle|mise) exec|direnv exec \S+|op run)(?: -\S+)*(?= [^-])"
 )
 _OPAQUE = {"raw_string", "ansi_c_string", "comment", "heredoc_start", "heredoc_end"}
+_PASSIVE_REDIRECT = re.compile(
+    r"""(?:\d*(?:>&|<&)\s*(?:\d+|-)|(?:\d*(?:>>?|<)|&>>?)\s*['"]?/dev/null['"]?)"""
+)
 
 
 def _text(node: Node) -> str:
@@ -174,7 +177,28 @@ def _stdin(node: Node, words_of: dict[int, list[str]]) -> list[str]:
     return found
 
 
-def simple_commands(line: str, depth: int = 0) -> list[str]:
+def _observational_syntax(root: Node) -> bool:
+    """Keep descriptor routing and discarded output, with no other redirects or shell expansions."""
+    if root.has_error:
+        return False
+    stack = [root]
+    while stack:
+        node = stack.pop()
+        if node.type == "file_redirect":
+            if not _PASSIVE_REDIRECT.fullmatch(_text(node)):
+                return False
+        elif (
+            "redirect" in node.type
+            and node.type != "redirected_statement"
+            or node.type in {"&", "command_substitution", "process_substitution", "arithmetic_expansion"}
+        ):
+            return False
+        else:
+            stack.extend(node.children)
+    return True
+
+
+def simple_commands(line: str, depth: int = 0, *, observational: bool = False) -> list[str]:
     """Return each command as its words joined by single spaces.
 
     Quoted text, comments, heredocs and functions nobody calls are data, unless a shell runs them.
@@ -182,6 +206,8 @@ def simple_commands(line: str, depth: int = 0) -> list[str]:
     if depth > 4:
         return []
     root = Parser(_BASH).parse(line.encode(errors="replace")).root_node
+    if observational and not _observational_syntax(root):
+        return []
     nodes, functions, words_of, variables = [], {}, {}, {}
     stack: list[tuple[Node, str]] = [(root, "")]
     while stack:
@@ -213,12 +239,20 @@ def simple_commands(line: str, depth: int = 0) -> list[str]:
             words[1:] = [_VARIABLE.sub(lambda m: variables.get(m[1], m[0]), w) for w in words[1:]]
     for node, owner in nodes:
         ran = functions[owner] if owner else found
-        commands, scripts = _expand(words_of[node.id])
+        words = words_of[node.id]
+        commands, scripts = _expand(words)
+        unwrapped, _ = _unwrap(words)
+        if observational and unwrapped and basename(unwrapped[0]) in _SHELLS and _scripts(unwrapped):
+            # The explicit script below provides the actions for a shell -c invocation.
+            commands = commands[1:]
         ran += commands
-        if commands and _reads_stdin(_unwrap(words_of[node.id])[0]):
+        if commands and _reads_stdin(unwrapped):
             scripts += _stdin(node, words_of)
         for script in scripts:
-            ran += simple_commands(script, depth + 1)
+            nested = simple_commands(script, depth + 1, observational=observational)
+            if observational and not nested:
+                return []
+            ran += nested
     pending = list(functions)
     while called := [f for f in pending if any(c.split(" ", 1)[0] == f for c in found)]:
         for name in called:

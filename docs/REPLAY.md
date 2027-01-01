@@ -144,11 +144,22 @@ agent-replay suggest --analyst claude --usage-limit 10 # stop at 10% of your wee
 agent-replay fixes
 ```
 
-`suggest` works in three tiers. The first two never call a model.
+The CLI and MCP use the same ordered workflow. List the folders with `agent-replay workflow` and read each step with `agent-replay workflow STEP`. Use `agent-replay suggest --findings PATH/findings.md` to save the completed result as private Markdown.
 
-1. **Signals.** Every session in scope is read locally. A turn is flagged when the user pushes back, repeats a request, interrupts, or answers a question that should not have been asked, and when the agent cites an instruction file as its reason to stop. Tool loops and error bursts add weight but cannot flag a cause on their own.
-2. **Clusters.** Copies of one turn in forks, resumed threads and mirrored hosts are removed, but the same correction given twice counts twice. Two turns are copies when they share the user's reply and two of these: the request, a long answer and roughly the same time. Each incident is matched to the rules that were loaded in that session (`CLAUDE.md`, `AGENTS.md` and always-applied Cursor rules), and similar incidents are grouped. Groups are dropped when they are only tool noise, when they happened once with no rule involved, or when the cited rule is no longer in any file on this machine. Replay looks for the rule's own words, first at the recorded path, then in the folders above it, in the main checkout of a worktree and at any other path where a session loaded the same rule. The result says how many groups were left out and why, and names recorded files it could not find.
-3. **Analyst.** A model reads one short, masked packet per remaining group, six at a time, the likeliest first. It must give a verdict for each. A case it skips is asked once more, then reported as unread and left for the next run. The run stops after 24 groups in a row without a usable fix. Change that with `--patience`. Answers are cached, so a second run only pays for what is new. Saved fixes show when the file already contains the edit or has changed since. A deleted rule counts as applied once its words are gone.
+```text
+analysis/
+├── step_01_scope/       Select sessions from the read-only index
+├── step_02_measure/     Measure repeats, detect other signals, deduplicate and group incidents
+├── step_03_review/      Review representative evidence within the analyst budget
+└── step_04_findings/    Verify coverage and assemble findings
+```
+
+The step files use progressive disclosure, as in [Claude Code skills](https://code.claude.com/docs/en/skills#add-supporting-files). [Nested AGENTS.md files](https://agents.md/) scope instructions to a checkout path. Here the stages also run in installed CLI and MCP processes, so the package carries the step files and checks that the measurement ran before analyst review or findings. This follows the fixed stages and intermediate checks in [Anthropic's workflow guide](https://www.anthropic.com/research/building-effective-agents).
+
+1. **Scope.** Apply source, project, recency and model filters before reading messages.
+2. **Measure.** The local scan tracks exact repeated inputs, matched tool results, elapsed time, nearby interventions and estimated generated tokens. The report includes successful waits, interleaved work and uncertain repeats. Cost and recovery can raise a harmful repeat's rank without user pushback. High-impact repeats without an actionable instruction remain available in the bounded review locations. Findings report missing inputs and results even when no repeats can be measured. Then Replay deduplicates copied turns and groups incidents by a likely shared cause. It looks for loaded instruction paragraphs at their recorded path and in relevant checkouts. Candidate rules must still be readable and editable.
+3. **Review.** An optional analyst reads short, masked packets in batches of six. If a verdict is missing, Replay asks once more before marking it unread. The run stops after 24 groups without a usable fix by default. Answers are cached so a second run pays only for new packets.
+4. **Findings.** The result reports repeat coverage, the groups skipped before review, remaining uncertainty, analyst usage and evidence-backed proposals.
 
 There is no fixed token cap. `--dry-run` prints the estimate, `--limit` reads at most N groups, and `--usage-limit` stops before the run uses more than that share of your weekly plan. Every result reports tokens, cost and why it stopped. `--analyst` also accepts a chat completions URL, including a local one.
 
