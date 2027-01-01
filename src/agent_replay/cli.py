@@ -13,6 +13,7 @@ from pathlib import Path
 
 from .adapters import Chat, Imported, Script
 from .agents import ClaudeCode
+from .analysis import STEPS, instructions, step_04_findings
 from .diagnose import PATIENCE, make_analyst, render, render_fix, saved_fix, suggest, with_status
 from .evals import (
     CommandGrader,
@@ -95,11 +96,17 @@ def suggest_fixes(args):
             save=not args.no_save,
             progress=lambda line: print(line, file=sys.stderr),
         )
+    if args.findings:
+        step_04_findings.write(args.findings, "# Agent Replay findings\n\n" + render(result) + "\n")
     if args.json:
         output(result)
     else:
         print("\n".join(selection.lines()))
         print(render(result))
+
+
+def workflow(args):
+    print(instructions(args.step).rstrip())
 
 
 def fixes(args):
@@ -226,6 +233,7 @@ def parser(former=False):
     for name, handler, help_text in [
         ("report", report, "rank signals by affected sessions"),
         ("suggest", suggest_fixes, "find instructions that caused failures and edit them"),
+        ("workflow", workflow, "list or read the analysis steps"),
         ("fixes", fixes, "inspect saved fixes and their replay results"),
         ("extract", extract, "turn a session into a private task draft"),
         ("run", run, "score a task or a directory of tasks"),
@@ -290,6 +298,11 @@ def parser(former=False):
             )
             p.add_argument("--rates", nargs=2, type=float, metavar=("INPUT", "OUTPUT"))
             p.add_argument("--no-save", action="store_true")
+            p.add_argument(
+                "--findings", type=Path, help="write completed findings to a private Markdown file"
+            )
+        elif name == "workflow":
+            p.add_argument("step", nargs="?", choices=STEPS)
         elif name == "extract":
             p.add_argument("session_id")
             p.add_argument("--seq", type=int, help="prompt or signal sequence number")

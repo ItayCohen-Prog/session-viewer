@@ -16,6 +16,7 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from urllib.parse import parse_qs
 
+from .analysis.step_02_measure.repeats import Repeat, coverage, measure
 from .index import Index, model_names
 from .mining import _API, _TEST, _TOOL, _TOOL_MARKERS, CLIENT_COMMAND
 from .models import DAY, Selection
@@ -114,11 +115,21 @@ class Incident:
     rules: list[Rule] = field(default_factory=list)
     # Everything loaded in the session, for a preference that no rule covers yet.
     loaded: list[Rule] = field(default_factory=list)
+    repeats: list[Repeat] = field(default_factory=list)
+
+    @property
+    def measured_impact(self) -> float:
+        return max((repeat.priority for repeat in self.repeats), default=0)
 
     @property
     def score(self) -> float:
         # Repeats of one signal add little. Different kinds of evidence add up.
-        return sum(_WEIGHTS[k] * (1 + math.log2(n) / 2) for k, n in self.signals.items())
+        impact = self.measured_impact
+        return impact + sum(
+            _WEIGHTS[k] * (1 + math.log2(n) / 2)
+            for k, n in self.signals.items()
+            if k != "tool_loop" or not impact
+        )
 
     @property
     def blames_instructions(self) -> bool:
@@ -223,12 +234,13 @@ class _Turn:
         self.answer, self.final = "", False
         self.cited: list[str] = []
         self.errors: list[str] = []
-        self.calls = Counter()
+        self.rows = []
 
     def cite(self, text: str):
         self.cited.extend(c for c in citations(text) if c not in self.cited)
 
     def add(self, row):
+        self.rows.append(row)
         kind, text = row["kind"], row["text"] or ""
         if row["model"] and row["model"] != "<synthetic>":
             self.model = row["model"]
@@ -238,7 +250,6 @@ class _Turn:
         elif kind == "thinking":
             self.cite(text)
         elif kind == "tool_call":
-            self.calls[row["tool"], text[:400]] += 1
             self.signals["reverted_edits"] += bool(_UNDO.search(text))
         elif kind == "tool_result":
             lower = text.lower()
@@ -255,8 +266,6 @@ class _Turn:
             self.errors.append(text)
 
     def close(self, following: _Turn | None) -> tuple[str, int | None]:
-        loops = [n for n in self.calls.values() if n >= 3]
-        self.signals["tool_loop"] += len(loops) if self.signals["tool_errors"] else 0
         # One failed command is ordinary work. Many without recovery are a lead.
         if self.signals["tool_errors"] < 4:
             del self.signals["tool_errors"]
@@ -290,9 +299,9 @@ class _Turn:
 def _rows(index: Index, session_id: str):
     # Long results matter only at their edges. Never load whole logs.
     return index.conn.execute(
-        "SELECT seq, ts, kind, final, tool, direction, author, model, CASE "
+        "SELECT uid, seq, ts, kind, final, tool, direction, author, model, text_len, CASE "
         "WHEN kind='tool_result' AND length(text)>3000 THEN substr(text,1,1500)||char(10)||substr(text,-1500) "
-        "WHEN kind='tool_call' THEN substr(text,1,2000) ELSE text END AS text "
+        "ELSE text END AS text "
         "FROM messages WHERE session_id=? AND inherited=0 AND (kind IN "
         "('user','output','thinking','tool_call','tool_result','event') OR (kind='agent' AND direction='in')) "
         "ORDER BY seq, id",
@@ -300,7 +309,9 @@ def _rows(index: Index, session_id: str):
     )
 
 
-def scan_session(index: Index, session, selection: Selection) -> list[Incident]:
+def scan_session(
+    index: Index, session, selection: Selection, *, repeat_groups: list[list[Repeat]] | None = None
+) -> list[Incident]:
     turns: list[_Turn] = []
     earlier: list[str] = []
     for row in _rows(index, session["id"]):
@@ -318,6 +329,19 @@ def scan_session(index: Index, session, selection: Selection) -> list[Incident]:
         if not selection.includes(model):
             continue
         feedback, seq = turn.close(turns[i + 1] if i + 1 < len(turns) else None)
+        correction = bool(
+            {"pushback", "harsh", "shouting", "needless_question", "repeated_request"}
+            & turn.signals.keys()
+        )
+        following = turns[i + 1] if i + 1 < len(turns) else None
+        repeats = measure(turn.rows, feedback_at=following.when if following and correction else None)
+        if repeat_groups is not None and repeats:
+            repeat_groups.append(repeats)
+        if harmful := sum(r.impact == "harmful" for r in repeats):
+            turn.signals["tool_loop"] = harmful
+        elif turn.signals["tool_errors"] and any(r.impact == "unknown" for r in repeats):
+            # The archive may record an error burst without enough IDs to pair its results.
+            turn.signals["tool_loop"] = 1
         incident = Incident(
             session["id"],
             turn.seq,
@@ -331,6 +355,7 @@ def scan_session(index: Index, session, selection: Selection) -> list[Incident]:
             seq,
             turn.cited[:4],
             turn.errors[-2:],
+            repeats=repeats,
         )
         if incident.score >= THRESHOLD:
             found.append(incident)
@@ -561,9 +586,9 @@ def cluster(incidents: list[Incident], distance: float = 0.72) -> list[Cluster]:
         # The model filter already keeps this recent, and an old complaint about a live rule still counts.
         best = sorted((i.score * 0.5 ** ((latest - i.when) / (90 * DAY)) for i in members), reverse=True)
         blamed = sum(i.blames_instructions and bool(i.rules) for i in members) / len(members)
-        noticed = 0.25 + 0.75 * sum(i.noticed for i in members) / len(members)
+        supported = 0.25 + 0.75 * sum(i.noticed or i.measured_impact > 0 for i in members) / len(members)
         spread = math.log2(1 + found.sessions)
-        found.rank = round(sum(best[:3]) / min(3, len(best)) * spread * (1 + blamed) * noticed, 3)
+        found.rank = round(sum(best[:3]) / min(3, len(best)) * spread * (1 + blamed) * supported, 3)
         clusters.append(found)
     return sorted(clusters, key=lambda c: (-c.rank, c.key))
 
@@ -575,6 +600,7 @@ class Triage:
     incidents: list[Incident]
     clusters: list[Cluster]
     selection: Selection
+    repeated_calls: dict
 
     def funnel(self) -> dict:
         return {
@@ -583,15 +609,25 @@ class Triage:
             "unique_incidents": len(self.incidents),
             "clusters": len(self.clusters),
             "incidents_without_readable_rules": sum(not i.loaded for i in self.incidents),
+            "repeated_calls": self.repeated_calls,
         }
 
 
 def triage(index: Index, selection: Selection, *, source=None, project=None, recent=None) -> Triage:
     sessions = index.visible_sessions(source, project, recent, selection)
-    flagged = [i for s in sessions for i in scan_session(index, s, selection)]
+    return triage_sessions(index, selection, sessions)
+
+
+def triage_sessions(index: Index, selection: Selection, sessions: list) -> Triage:
+    repeat_groups: list[list[Repeat]] = []
+    flagged = [
+        i for s in sessions for i in scan_session(index, s, selection, repeat_groups=repeat_groups)
+    ]
     incidents = dedupe(flagged)
     cache: dict[str, list[Rule]] = {}
     for item in incidents:
         item.loaded = _instructions(index, item.session_id, cache)
         item.rules = match_rules(item, item.loaded)
-    return Triage(len(sessions), len(flagged), incidents, cluster(incidents), selection)
+    return Triage(
+        len(sessions), len(flagged), incidents, cluster(incidents), selection, coverage(repeat_groups)
+    )
