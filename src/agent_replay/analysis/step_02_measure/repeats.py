@@ -10,25 +10,36 @@ from collections import Counter, defaultdict
 from dataclasses import asdict, dataclass
 from itertools import accumulate, pairwise
 
-from ...index import diagnostic_text
+from ...commands import simple_commands
+from ...index import _FAILURE_PREFIX, diagnostic_text
 from ...mining import _ABORT, _MISSING, _PERMISSION, _TEST, _TOOL
 
 _APPROVAL = re.compile(
-    r"approval (?:is )?(?:needed|required|pending|denied)|awaiting (?:approval|permission)", re.I
+    r"approval (?:is )?(?:needed|required|pending)|awaiting (?:approval|permission)", re.I
 )
 _PENDING = re.compile(
-    r"\b(?:in[ -]progress|still running|pending|queued|in[ -]process|activating|starting|timed out waiting)\b",
+    r"\b(?:in[ -]progress|still running|pending|queued|in[ -]process|activating|starting)\b",
     re.I,
 )
 _WAIT = re.compile(
-    r"(?:^|[;&|]\s*|\bdo\s+|\btimeout\s+\S+\s+)(?:sleep|wait|tail\s+(?:-f|--follow))\b|"
-    r"\b(?:gh (?:run (?:view|watch)|pr (?:view|checks))|"
+    r"^(?:sleep|wait|tail\s+(?:-f|--follow)|gh (?:run (?:view|watch)|pr (?:view|checks))|"
     r"systemctl (?:is-active|status)|(?:gitlab|glab) ci (?:status|view))\b",
+    re.I,
+)
+_TERMINAL = re.compile(
+    r"\b(?:failed|failing|failure|denied|declined|forbidden|aborted|cancelled|canceled|fatal|"
+    r"bad config|connection refused|cannot (?:parse|connect)|not authorized|not permitted|"
+    r"not found|could not be found|no such file|timed out)\b|\berror\s*:",
+    re.I,
+)
+_NEGATED_STATE = re.compile(
+    r"\b(?:0|no|not)\s+(?:(?:tests?|checks?|jobs?|steps?)\s+)?"
+    r"(?:failed|failing|failures?|errors?|pending|queued|starting)\b",
     re.I,
 )
 _POLL_TOOL = re.compile(
     r"(?:^|[_.:])(?:sleep|wait|wait_agent|write_stdin|task_status|thread_wait|thread_read|"
-    r"background_wait|pull_request_read|ci_status|job_status|poll)(?:$|[_.:])",
+    r"background_wait|pull_request_read|ci_status|job_status|poll)$",
     re.I,
 )
 _READ = re.compile(
@@ -47,7 +58,12 @@ _TRANSIENT = re.compile(
     r"rate.limit|timed out|timeout|connection (?:reset|refused)|service unavailable|\b50[234]\b", re.I
 )
 _CAPPED = re.compile(r"\n… \[\d+ more characters\]$")
-_SHELL_CHANGE = re.compile(r"[;&|<>\x60\n]|\$\(")
+_SHELL_CHANGE = re.compile(r"[;&<>\x60\n]|\$\(")
+_READ_WRITE_FLAGS = re.compile(
+    r"(?:^|\s)(?:-exec(?:dir)?|-delete|-ok(?:dir)?|-fls|-fprint(?:f|0)?|"
+    r"--(?:output|ext-diff|textconv|pre|pre-glob))(?=$|[=\s])"
+)
+_PRINT_LINES = re.compile(r"""^sed -n ['"]?\d+(?:,\d+)?p['"]?(?:\s+[^\s-]\S*)*$""")
 
 
 @dataclass(frozen=True)
@@ -103,9 +119,49 @@ def _command(tool: str, args: str) -> str:
     return args if tool in {"shell", "Bash", "exec_command"} else tool
 
 
-def _errored(row) -> bool:
+@dataclass(frozen=True)
+class CallMode:
+    read: bool = False
+    poll: bool = False
+    test: bool = False
+
+
+def _mode(tool: str, args: str) -> CallMode:
+    command = _command(tool, args).strip()
+    pure = not _SHELL_CHANGE.search(command)
+    pipeline = "|" in command
+    # For read pipelines check every program, not just the first one.
+    parts = simple_commands(command) if pure and pipeline else [command]
+    read = (
+        pure
+        and bool(parts)
+        and all(
+            (_READ.search(part) or _PRINT_LINES.search(part)) and not _READ_WRITE_FLAGS.search(part)
+            for part in parts
+        )
+    )
+    polls = _POLL_TOOL.search(tool)
+    if polls and polls.group(0).strip("_.:").lower() == "write_stdin":
+        # Sending input can run a command or change state in an interactive session.
+        polls = re.search(r'"chars":\s*""', args)
+    poll = (pure and not pipeline and bool(_WAIT.search(command))) or bool(polls)
+    test = not read and bool(_TEST_CALL.search(command))
+    return CallMode(read, poll, test)
+
+
+def _errored(row, mode: CallMode) -> bool:
     text = row["text"] or ""
+    if mode.read:
+        # Stdout from a successful read can contain a log or test run from any time.
+        return row["tool"] == "error" or bool(_FAILURE_PREFIX.match(text))
     return row["tool"] == "error" or bool(_TOOL.search(text) or _TEST.search(text))
+
+
+def _wait_state(output: str) -> tuple[bool, bool]:
+    state = _NEGATED_STATE.sub("", _FAILURE_PREFIX.sub("", output))
+    terminal = output.lower().startswith(("[cancelled]", "[canceled]")) or bool(_TERMINAL.search(state))
+    pending = not terminal and bool(_PENDING.search(state) or _APPROVAL.search(state))
+    return pending, terminal
 
 
 def _result_ids(native: str) -> tuple[str, ...]:
@@ -141,36 +197,26 @@ def _pair(rows: list, archived_id=None) -> dict[int, int]:
     return pairs
 
 
-def _cause(tool: str, command: str, output: str, errors: int, scattered: bool) -> str:
-    if _APPROVAL.search(output):
-        return "approval_wait"
-    if errors and any(word in output.lower() for word in _PERMISSION):
+def _cause(tool: str, mode: CallMode, output: str, errors: int, scattered: bool) -> str:
+    if mode.test or (errors and not mode.read and _TEST.search(output)):
+        return "test"
+    if errors and any(word in output.lower() for word in (*_PERMISSION, "approval denied")):
         return "permission"
     if errors and any(word in output.lower() for word in _MISSING):
         return "missing_path"
-    if _is_poll(tool, command, output):
+    if _APPROVAL.search(output) and not _TERMINAL.search(output):
+        return "approval_wait"
+    if mode.poll:
         return "polling"
-    if _TEST_CALL.search(command) or (errors and _TEST.search(output)):
-        return "test"
     if _EDIT.search(tool):
         return "edit"
     if errors and _TRANSIENT.search(output):
         return "transient_tool"
     if errors:
         return "tool_failure"
-    if _READ.search(command):
+    if mode.read:
         return "read"
     return "interleaved_work" if scattered else "other"
-
-
-def _is_poll(tool: str, command: str, output: str) -> bool:
-    return bool(
-        _WAIT.search(command)
-        or (
-            _POLL_TOOL.search(tool)
-            and (_PENDING.search(output) or "wait" in tool.lower() or "sleep" in tool.lower())
-        )
-    )
 
 
 def _unchanged(rows, results):
@@ -218,13 +264,11 @@ def measure(
         return []
     pairs = _pair(rows, archived_id)
     texts = {p: diagnostic_text(rows[r]["text"] or "", rows[r]["tool"]) for p, r in pairs.items()}
-    commands = [_command(tool, args).strip() for tool, args in keys]
-    reads = [bool(_READ.search(command) and not _SHELL_CHANGE.search(command)) for command in commands]
+    profiles = {key: _mode(*key) for key in set(keys)}
+    modes = [profiles[key] for key in keys]
+    reads = [mode.read for mode in modes]
     # A run may check its own log between retries. Other work breaks the chain.
-    work = (
-        not read and not _is_poll(tool, command, texts.get(p, ""))
-        for p, (tool, _), command, read in zip(positions, keys, commands, reads, strict=True)
-    )
+    work = (not (mode.read or mode.poll) for mode in modes)
     boundaries = list(accumulate(work, initial=0))
     found = []
     for (tool, _), ordinals in groups:
@@ -247,7 +291,7 @@ def measure(
                     texts,
                     keys,
                     reads,
-                    commands,
+                    modes[run[0]],
                     run,
                     tool,
                     mixed,
@@ -257,11 +301,11 @@ def measure(
     return found
 
 
-def _measure_run(rows, positions, pairs, texts, keys, reads, commands, run, tool, mixed, feedback_at):
+def _measure_run(rows, positions, pairs, texts, keys, reads, mode, run, tool, mixed, feedback_at):
     calls = [positions[i] for i in run]
     observed = [p for p in calls if p in pairs]
     results = [pairs[p] for p in observed]
-    failures = [_errored(rows[p]) for p in results]
+    failures = [_errored(rows[p], mode) for p in results]
     errors = sum(failures)
     outputs = [texts[p] for p in observed]
     end = max(calls + results)
@@ -284,18 +328,24 @@ def _measure_run(rows, positions, pairs, texts, keys, reads, commands, run, tool
         and next_call == len(rows)
     )
     scattered = run[-1] - run[0] + 1 != len(run)
-    cause = _cause(tool, commands[run[0]], "\n".join(outputs), errors, scattered)
-    # Recognized pending states can have nonzero exits. A different error still counts.
-    wait = cause in {"polling", "approval_wait"} and all(
-        not failed or _PENDING.search(output) or _APPROVAL.search(output)
-        for failed, output in zip(failures, outputs, strict=True)
+    cause = _cause(tool, mode, "\n".join(outputs), errors, scattered)
+    # A pending exit from a pure status check is expected. A terminal failure still counts.
+    states = [_wait_state(output) for output in outputs] if mode.poll else []
+    effective_errors = (
+        sum(failed and terminal for failed, (_, terminal) in zip(failures, states, strict=True))
+        if mode.poll
+        else errors
+    )
+    wait = mode.poll and all(
+        not terminal and (not failed or pending)
+        for failed, (pending, terminal) in zip(failures, states, strict=True)
     )
     last_result = pairs.get(calls[-1])
-    last_failed = last_result is not None and _errored(rows[last_result])
-    last_pending = last_failed and wait
+    last_failed = last_result is not None and failures[-1]
+    last_pending = last_result is not None and bool(states) and states[-1][0]
     if interruption:
         ending = "interrupted"
-    elif next_call < len(rows) and (last_failed or last_result is None):
+    elif next_call < len(rows) and (last_failed or last_pending or last_result is None):
         ending = "different_approach"
     elif last_pending:
         ending = "unrecovered"
@@ -329,11 +379,11 @@ def _measure_run(rows, positions, pairs, texts, keys, reads, commands, run, tool
 
     if intervention and (not mixed or ending == "interrupted"):
         impact = "harmful"
-    elif wait and len(results) == len(calls):
+    elif wait and len(results) == len(calls) and ending == "tool_success":
         impact = "benign"
     elif cause == "test" and _test_progress(outputs, failures, mixed=mixed):
         impact = "benign"
-    elif not mixed and errors >= 2:
+    elif not mixed and effective_errors >= 2:
         impact = "harmful"
     elif (
         not mixed
@@ -343,7 +393,7 @@ def _measure_run(rows, positions, pairs, texts, keys, reads, commands, run, tool
         and (not scattered or _stable_read_cycle(rows, positions, pairs, keys, reads, run))
     ):
         impact = "harmful"
-    elif not errors and len(results) == len(calls) and not _unchanged(rows, results):
+    elif not mode.poll and not errors and len(results) == len(calls) and not _unchanged(rows, results):
         impact = "benign"
     else:
         impact = "unknown"

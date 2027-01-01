@@ -327,3 +327,91 @@ def test_findings_destination_is_checked_before_analyst_setup(tmp_path, monkeypa
     for path in (tmp_path, tmp_path / "missing" / "findings.md"):
         assert main(["suggest", "--analyst", "claude", "--no-save", "--findings", str(path)]) == 1
         assert "agent-replay:" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("command", "result"),
+    [
+        ("systemctl status widget", "[exit 3]\nActive: failed\nStarting widget: bad config line 3"),
+        (
+            "systemctl restart widget; systemctl status widget",
+            "[exit 3] Active: failed; Starting widget",
+        ),
+        (
+            "npm start & sleep 3; curl -f localhost:3000",
+            "[exit 7] Starting server\nError: Cannot parse config",
+        ),
+        ("make clean; sleep 1; make build", "[exit 2] Starting build\nmain.c:3: error: expected token"),
+        ("sleep 1; pytest -q", "[exit 1] 3 failed, 2 pending"),
+        ("gh pr checks 2", "[exit 1] 1 failing, 0 pending checks"),
+        ("gh run watch 3", "[exit 1] Run completed with 'failure'; queued 3s ago"),
+        ("publish widget", "[exit 1] Error: approval denied by policy"),
+    ],
+)
+def test_terminal_failures_are_visible_even_with_wait_words(tmp_path, command, result):
+    messages = [("user", "Work through the build."), *turn(command, result) * 8]
+    db = write_index(tmp_path / "index.db", [{"id": "failed", "source": "t3", "messages": messages}])
+    with closing(Index.open(db)) as index:
+        local = suggest(index, Selection(), None, save=False)["local"]
+    repeat = local["repeated_calls"]
+    assert repeat["by_impact"] == {"harmful": 1}
+    assert local["turns_flagged"] == 1
+    assert repeat["review_locations"][0]["ending"] == "failed"
+
+
+@pytest.mark.parametrize(
+    ("intervening", "impact"),
+    [
+        ("cat build.log | tail -20", "harmful"),
+        ("sed -n '1,40p' build.log", "harmful"),
+        ("cat build.log | tee snapshot.log", "unknown"),
+        ("cat build.log > snapshot.log", "unknown"),
+    ],
+)
+def test_only_observational_commands_preserve_retry_chain(tmp_path, intervening, impact):
+    messages = [
+        ("user", "Build the widget."),
+        *([*turn("make build", "[exit 1] compile failed"), *turn(intervening, "Old compile log.")] * 8),
+        *turn("make fallback", "Done"),
+    ]
+    db = write_index(tmp_path / "index.db", [{"id": "build", "source": "t3", "messages": messages}])
+    with closing(Index.open(db)) as index:
+        repeat = suggest(index, Selection(), None, save=False)["local"]["repeated_calls"]
+    failure = next(r for r in repeat["review_locations"] if r["errors"] == 8)
+    assert failure["impact"] == impact
+    if impact == "harmful":
+        assert failure["seconds"] > 20
+
+
+@pytest.mark.parametrize(
+    ("tool", "args"), [("shell", "tail -n 50 server.log"), ("Read", '{"file_path":"server.log"}')]
+)
+def test_old_error_text_does_not_make_successful_reads_fail(tmp_path, tool, args):
+    messages = [
+        ("user", "Check the server log."),
+        *[row for i in range(6) for row in turn(args, f"error: old startup warning\nReading {i}", tool)],
+    ]
+    db = write_index(tmp_path / "index.db", [{"id": "log", "source": "t3", "messages": messages}])
+    with closing(Index.open(db)) as index:
+        repeat = suggest(index, Selection(), None, save=False)["local"]["repeated_calls"]
+    assert repeat["by_impact"] == {"benign": 1}
+    assert repeat["runs_with_errors"] == 0
+
+
+@pytest.mark.parametrize(
+    ("result", "outcome"),
+    [
+        ("[exit 8] status omitted", "failed"),
+        ("[exit 8] 0 pending checks", "failed"),
+        ("[exit 8] 0 failing, 2 pending checks", "unrecovered"),
+        ("2 pending checks", "unrecovered"),
+    ],
+)
+def test_unresolved_status_stays_visible(tmp_path, result, outcome):
+    messages = [("user", "Check CI."), *turn("gh pr checks 2", result) * 5]
+    db = write_index(tmp_path / "index.db", [{"id": "checks", "source": "t3", "messages": messages}])
+    with closing(Index.open(db)) as index:
+        repeat = suggest(index, Selection(), None, save=False)["local"]["repeated_calls"]
+    assert repeat["by_impact"] == {"unknown": 1}
+    assert repeat["by_ending"] == {outcome: 1}
+    assert repeat["review_locations"][0]["session_id"] == "checks"
