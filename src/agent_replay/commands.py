@@ -239,9 +239,14 @@ def simple_commands(line: str, depth: int = 0, *, observational: bool = False) -
             words[1:] = [_VARIABLE.sub(lambda m: variables.get(m[1], m[0]), w) for w in words[1:]]
     for node, owner in nodes:
         ran = functions[owner] if owner else found
-        commands, scripts = _expand(words_of[node.id])
+        words = words_of[node.id]
+        commands, scripts = _expand(words)
+        unwrapped, _ = _unwrap(words)
+        if observational and unwrapped and basename(unwrapped[0]) in _SHELLS and _scripts(unwrapped):
+            # The explicit script below provides the actions for a shell -c invocation.
+            commands = commands[1:]
         ran += commands
-        if commands and _reads_stdin(_unwrap(words_of[node.id])[0]):
+        if commands and _reads_stdin(unwrapped):
             scripts += _stdin(node, words_of)
         for script in scripts:
             nested = simple_commands(script, depth + 1, observational=observational)

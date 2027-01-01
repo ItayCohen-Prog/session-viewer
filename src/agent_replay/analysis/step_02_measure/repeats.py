@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import math
 import re
+import shlex
 from bisect import bisect_right
 from collections import Counter, defaultdict
 from dataclasses import asdict, dataclass
@@ -93,6 +94,7 @@ _READ_WRITE_FLAGS = re.compile(
     r"--(?:output|compress-program|ext-diff|textconv|pre|pre-glob))(?=$|[=\s])"
 )
 _PRINT_LINES = re.compile(r"""^sed -n ['"]?\d+(?:,\d+)?p['"]?(?:\s+[^\s-]\S*)*$""")
+_SHELL_TOOLS = {"shell", "Bash", "exec_command", "shell_command", "local_shell"}
 
 
 @dataclass(frozen=True)
@@ -137,15 +139,18 @@ def _arguments(row) -> str:
 
 
 def _command(tool: str, args: str) -> str:
-    if args.startswith("{"):
+    if args.startswith(("{", "[")):
         try:
             values = json.loads(args)
         except (ValueError, RecursionError):
             return tool
-        if isinstance(values, dict):
-            command = values.get("command") or values.get("cmd")
-            return command if isinstance(command, str) else tool
-    return args if tool in {"shell", "Bash", "exec_command"} else tool
+        command = (values.get("command") or values.get("cmd")) if isinstance(values, dict) else values
+        if isinstance(command, str):
+            return command
+        if isinstance(command, list) and command and all(isinstance(arg, str) for arg in command):
+            return shlex.join(command)
+        return tool
+    return args if tool in _SHELL_TOOLS else tool
 
 
 @dataclass(frozen=True)
@@ -210,12 +215,16 @@ def _operation(part: str) -> str:
                 "--state",
                 "-p",
                 "--property",
+                "-n",
+                "--lines",
+                "-o",
+                "--output",
             }:
                 index += 1
         args = args[index:]
     elif program == "git":
-        while args and args[0] == "-C":
-            args = args[2:]
+        while args and args[0] in {"-C", "--no-pager", "--paginate", "-P", "-p"}:
+            args = args[2:] if args[0] == "-C" else args[1:]
     return " ".join((program, *args))
 
 
@@ -235,7 +244,11 @@ def _mode(tool: str, args: str) -> CallMode:
     polls = _POLL_TOOL.search(tool)
     if polls and polls.group(0).strip("_.:").lower() == "write_stdin":
         # Sending input can run a command or change state in an interactive session.
-        polls = re.search(r'"chars":\s*""', args)
+        try:
+            request = json.loads(args)
+        except (ValueError, RecursionError):
+            request = None
+        polls = isinstance(request, dict) and request.get("chars", "") == ""
     poll = shell_poll or bool(polls)
     test = not read and bool(_TEST_CALL.search(command))
     github = [part for part in operations if shell_poll and _GH_STATUS.search(part)]
@@ -531,7 +544,13 @@ def _measure_run(rows, positions, pairs, evidence, keys, reads, mode, run, tool,
         and (not scattered or _stable_read_cycle(positions, evidence, keys, reads, run))
     ):
         impact = "harmful"
-    elif not mode.poll and not errors and len(results) == len(calls) and not _unchanged(observations):
+    elif (
+        not mode.poll
+        and not errors
+        and len(results) == len(calls)
+        and all(r.complete for r in observations)
+        and not _unchanged(observations)
+    ):
         impact = "benign"
     else:
         impact = "unknown"

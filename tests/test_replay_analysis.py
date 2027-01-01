@@ -1,4 +1,5 @@
 import json
+import shlex
 from contextlib import closing
 from stat import S_IMODE
 
@@ -15,6 +16,7 @@ from agent_replay.index import Index
 from agent_replay.models import Selection
 from agent_replay.sessions.sources.codex import CodexSource
 from agent_replay.sessions.sources.cursor import CursorSource
+from agent_replay.sessions.sources.t3 import T3Source
 
 
 def call(tool, text):
@@ -573,6 +575,15 @@ def test_safe_read_forms_keep_repeated_build_failures_visible(tmp_path, log_chec
             0,
         ),
         (
+            "exec_command",
+            {"cmd": "tail server.log"},
+            0,
+            "Warning: truncated output (original token count: 123)\nvisible log",
+            "unknown",
+            "tool_success",
+            0,
+        ),
+        (
             "write_stdin",
             {"chars": "", "session_id": 123},
             1,
@@ -632,8 +643,8 @@ def test_codex_import_separates_exec_headers_from_stdout(
         assert repeat["review_locations"][0]["errors"] == errors
 
 
-def test_running_exec_poll_has_no_terminal_result(tmp_path):
-    args = '{"session_id":123,"chars":""}'
+@pytest.mark.parametrize("args", ['{"session_id":123,"chars":""}', '{"session_id":123}'])
+def test_running_exec_poll_has_no_terminal_result(tmp_path, args):
     messages = [("user", "Wait for the command.")]
     for i in range(5):
         text = (
@@ -646,3 +657,97 @@ def test_running_exec_poll_has_no_terminal_result(tmp_path):
     assert repeat["by_impact"] == {"unknown": 1}
     assert repeat["by_ending"] == {"unrecovered": 1}
     assert repeat["runs_with_errors"] == 0
+
+
+@pytest.mark.parametrize(
+    ("kind", "expected"),
+    [
+        ("poll", "benign"),
+        ("log", "benign"),
+        ("log_between_retries", "harmful"),
+        ("write_between_retries", "unknown"),
+    ],
+)
+def test_wrapped_t3_commands_follow_inner_actions(env, kind, expected):
+    conn, archive, folder = env
+    rel = "t3/threads/fixture-wrapped.jsonl"
+    items = [("user_message", {"text": "Verify the widget."})]
+    if kind == "poll":
+        steps = [("gh pr checks 2", 8, "build\tpending\t0\thttps://example.test/1")] * 8
+        steps.append(("gh pr checks 2", 0, "build\tpass\t0\thttps://example.test/1"))
+    elif kind == "log":
+        steps = [("tail -50 server.log", 0, f"error: old warning\nReading {i}") for i in range(8)]
+    else:
+        observer = "cat build.log" if kind == "log_between_retries" else "cat build.log > saved.log"
+        steps = [("make build", 2, "compile failed"), (observer, 0, "build output")] * 8
+        steps.append(("make fallback", 0, "done"))
+    items.extend(
+        (
+            "command_execution",
+            {"input": shlex.join(["/bin/bash", "-lc", script]), "exitCode": code, "output": output},
+        )
+        for script, code, output in steps
+    )
+    items.append(("assistant_message", {"text": "The check finished."}))
+    write_jsonl(
+        archive.path(rel),
+        [
+            {"rec": "thread", "thread_id": "fixture-wrapped"},
+            *[
+                {"rec": "item", "id": f"item-{i}", "ordinal": i, "type": typ, "p": payload}
+                for i, (typ, payload) in enumerate(items)
+            ],
+        ],
+    )
+    index_paths(conn, archive, [T3Source()], [rel])
+    with closing(Index.open(folder / "index.db")) as index:
+        local = suggest(index, Selection(), None, save=False)["local"]
+    repeat = local["repeated_calls"]
+    if kind in {"poll", "log"}:
+        assert local["turns_flagged"] == 0
+        assert repeat["by_impact"] == {"benign": 1}
+        assert repeat["runs_with_errors"] == (kind == "poll")
+    else:
+        retry = next(row for row in repeat["review_locations"] if row["errors"] == 8)
+        assert retry["impact"] == expected
+
+
+@pytest.mark.parametrize("form", ["exec_string", "shell_array", "local_shell_array"])
+def test_wrapped_codex_polls_through_archive(env, form):
+    conn, archive, folder = env
+    tid = "aaaa0000-0000-7000-8000-000000000008"
+    rel = f"codex/sessions/2026/10/01/rollout-2026-10-01T10-00-00-{tid}.jsonl"
+    prompt = {
+        "type": "message",
+        "role": "user",
+        "content": [{"type": "input_text", "text": "Wait for CI."}],
+    }
+    argv = ["/bin/bash", "-lc", "gh pr checks 2"]
+    items = [prompt]
+    for i in range(8):
+        native = f"call{i}"
+        if form == "local_shell_array":
+            call = {"type": "local_shell_call", "call_id": native, "action": {"command": argv}}
+        else:
+            name, command = (
+                ("exec_command", shlex.join(argv)) if form == "exec_string" else ("shell", argv)
+            )
+            call = {
+                "type": "function_call",
+                "call_id": native,
+                "name": name,
+                "arguments": json.dumps({"command": command}),
+            }
+        code = 8 if i < 7 else 0
+        bucket = "pending" if code else "pass"
+        text = f"Exit code: {code}\nWall time: 0.1 seconds\nOutput:\nbuild\t{bucket}\t0\thttps://example.test/1"
+        items.extend((call, {"type": "function_call_output", "call_id": native, "output": text}))
+    rows = [{"type": "session_meta", "payload": {"id": tid}}]
+    rows.extend({"type": "response_item", "payload": item} for item in items)
+    write_jsonl(archive.path(rel), rows)
+    index_paths(conn, archive, [CodexSource()], [rel])
+    with closing(Index.open(folder / "index.db")) as index:
+        local = suggest(index, Selection(), None, save=False)["local"]
+    assert local["turns_flagged"] == 0
+    assert local["repeated_calls"]["by_impact"] == {"benign": 1}
+    assert local["repeated_calls"]["by_cause"] == {"polling": 1}

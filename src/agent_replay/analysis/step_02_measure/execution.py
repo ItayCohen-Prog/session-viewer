@@ -24,6 +24,7 @@ _LEGACY_EXEC = re.compile(
     r"^Exit code: (?P<exit>-?\d+)\r?\n" + _WALL_TIME + r"(?:Total output lines: \d+\r?\n)?" + _OUTPUT
 )
 _EXIT_ZERO = re.compile(r"^\[exit 0\]\s*", re.I)
+_TRUNCATED_BODY = re.compile(r"^Warning: truncated output\b|…\d+ (?:tokens|chars|bytes) truncated…")
 
 
 @dataclass(frozen=True)
@@ -56,9 +57,12 @@ def result(row, call_tool: str | None) -> Result:
         if envelope:
             code = envelope["exit"]
             running = code is None
+            output = body[envelope.end() :]
             return Result(
-                body[envelope.end() :],
-                complete and "Total output lines:" not in body[: envelope.end()],
+                output,
+                complete
+                and "Total output lines:" not in body[: envelope.end()]
+                and not _TRUNCATED_BODY.search(output),
                 failure or (bool(int(code)) if code is not None else False),
                 running,
                 cancelled,
