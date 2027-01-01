@@ -230,7 +230,7 @@ def test_interrupted_wait_and_alternating_identical_reads(tmp_path):
         {"kind": "event", "tool": "run_interrupt_request", "text": "Stopped"},
         ("user", "Stop doing that."),
     ]
-    reads = [("user", "Inspect both inputs."), *([*turn("cat a", "one"), *turn("cat b", "two")] * 6)]
+    reads = [("user", "Inspect both inputs."), *([*turn("cat a", "one"), *turn("cat b", "two")] * 16)]
     with closing(
         Index.open(
             write_index(
@@ -751,3 +751,25 @@ def test_wrapped_codex_polls_through_archive(env, form):
     assert local["turns_flagged"] == 0
     assert local["repeated_calls"]["by_impact"] == {"benign": 1}
     assert local["repeated_calls"]["by_cause"] == {"polling": 1}
+
+
+def test_changing_truncation_metadata_does_not_prove_output_progress(tmp_path):
+    messages = [
+        ("user", "Inspect the log."),
+        *(
+            row
+            for i in range(8)
+            for row in turn(
+                "tail server.log",
+                f"Exit code: 0\nWall time: 0.1 seconds\nOutput:\n"
+                f"Warning: truncated output (original token count: {1000 + i})\n"
+                "same visible log",
+                "exec_command",
+            )
+        ),
+    ]
+    db = write_index(tmp_path / "index.db", [{"id": "log", "source": "codex", "messages": messages}])
+    with closing(Index.open(db)) as index:
+        repeat = suggest(index, Selection(), None, save=False)["local"]["repeated_calls"]
+    assert repeat["by_impact"] == {"unknown": 1}
+    assert repeat["runs_with_errors"] == 0

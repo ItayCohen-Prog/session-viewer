@@ -117,10 +117,14 @@ class Repeat:
             return 0
         return (
             1
-            + min(3, math.log2(1 + (self.seconds or 0) / 30 + self.estimated_output_tokens / 200))
+            + min(3, math.log2(1 + _retry_cost(self.seconds, self.estimated_output_tokens)))
             + (self.ending in {"interrupted", "failed", "unrecovered"})
             + self.intervention
         )
+
+
+def _retry_cost(seconds: float | None, tokens: int) -> float:
+    return (seconds or 0) / 30 + tokens / 200
 
 
 def _native_id(row) -> str:
@@ -539,6 +543,8 @@ def _measure_run(rows, positions, pairs, evidence, keys, reads, mode, run, tool,
     elif (
         not mixed
         and cause == "read"
+        and len(calls) >= 3
+        and (len(calls) >= 6 or _retry_cost(seconds, tokens) >= 1)
         and len(results) == len(calls)
         and _unchanged(observations)
         and (not scattered or _stable_read_cycle(positions, evidence, keys, reads, run))
@@ -548,8 +554,10 @@ def _measure_run(rows, positions, pairs, evidence, keys, reads, mode, run, tool,
         not mode.poll
         and not errors
         and len(results) == len(calls)
-        and all(r.complete for r in observations)
-        and not _unchanged(observations)
+        and (
+            len({observation.body for observation in observations}) > 1
+            or (all(r.complete for r in observations) and not _unchanged(observations))
+        )
     ):
         impact = "benign"
     else:
